@@ -205,6 +205,10 @@ wire        mste_dtack;
 wire        mste_oe;
 wire [15:0] mste_dout;
 wire        mste_16mhz, mste_cache;
+wire        as16_wait;
+// a CPU bus cycle that the GSTMCU doesn't see yet: at 16 MHz, a cycle
+// waiting for the 8 MHz bus
+wire        cpu_as_hidden = as16_wait;
 
 assign rom_addr = mbus_a; // cpu_a;
    
@@ -247,7 +251,7 @@ wire [15:0] mbus_dout = !rdat_n ? shifter_dout :
                         ~rdy_i ? dma_data_out :
                         cpu_dout;
 
-wire        dtack_n = mcu_dtack_n_adj & ~mfp_dtack & blitter_dtack_n & ~mste_dtack;
+wire        dtack_n = mcu_dtack_n & ~mfp_dtack & blitter_dtack_n & ~mste_dtack;
 `else
 // combined bus signals
 wire        fc0 = cpu_fc0;
@@ -263,7 +267,7 @@ wire [15:0] mbus_dout = !rdat_n ? shifter_dout :
                         ~rdy_i ? dma_data_out :
                         cpu_dout;
 
-wire        dtack_n = mcu_dtack_n_adj & ~mfp_dtack & ~mste_dtack;
+wire        dtack_n = mcu_dtack_n & ~mfp_dtack & ~mste_dtack;
 
 // remove blitter from br/bg/bgack chains (keeping some of the blitter signal names)
 assign blitter_br_n = 1'b1;
@@ -430,7 +434,7 @@ gstmcu gstmcu (
 	.FC0        ( fc0 ),
 	.FC1        ( fc1 ),
 	.FC2        ( fc2 ),
-	.AS_N       ( as_n ),
+	.AS_N       ( as_n | cpu_as_hidden ),
 	.RW         ( rw ),
 	.UDS_N      ( uds_n ),
 	.LDS_N      ( lds_n ),
@@ -451,7 +455,9 @@ gstmcu gstmcu (
 	.MHZ4_EN    ( mhz4_en ),
 	.RDY_N_I    ( rdy_o ),
 	.RDY_N_O    ( rdy_i ),
-	.BG_N       ( mcu_bg_n ),
+	// DMA may only take the bus between CPU cycles that the GSTMCU can see
+	// (a bus master has to wait for AS to go high after BG)
+	.BG_N       ( mcu_bg_n | cpu_as_hidden ),
 	.BR_N_I     ( blitter_br_n ),
 	.BR_N_O     ( mcu_br_n ),
 	.BGACK_N_I  ( 1'b1 ),
@@ -558,45 +564,63 @@ gstshifter gstshifter (
 /* ------------------------------------ CPU ------------------------------------- */
 /* ------------------------------------------------------------------------------ */
 
-/* --- experimental 16Mhz turbo mode --- */
-   
-wire cpu_16mhz_enable = 1'b0;  
-   
-wire		clk16_en = ~clk16;
-wire		phi1 = cpu_16mhz_enable? clk16_en:mhz8_en1;   
-wire		phi2 = cpu_16mhz_enable?~clk16_en:mhz8_en2;  
+/* --- Mega STE 16 MHz mode --- */
 
-// In 16mhz the dtack for ram and rom needs to be delayed, so the cycle
-// would not get too short as our ram and rom aren't very fast.
-// Especially the serial SPI rom already runs close to the limits.
-reg		  as_n_D;
-reg	[3:0] as_n_cnt;   
-
-// run a counter from the begin of as_n   
+// The CPU runs from the 16 MHz clock when $FF8E21 bit 1 is set. Everything
+// else (GSTMCU, Shifter, DMA, Blitter, MFP ...) stays at 8 MHz.
+//
+// The 16 MHz phi2 is placed on the clk32 cycles of the 8 MHz phi2 (mhz8_en2),
+// so the speed can be switched right after an mhz8_en2 without breaking the
+// phi1/phi2 alternation. The switch is only done between bus cycles.
+reg  cpu_16mhz = 1'b0;
 always @(posedge clk_32) begin
-   as_n_D <= cpu_as_n;
-   if(!cpu_as_n) begin
-	  if(as_n_D)
-		as_n_cnt <= 4'd0;
-	  else begin
-		 // make sure counter does not run while RAM is accessed and ram is in refresh
-		 // or being used for video
-		 if(as_n_cnt != 4'd15 && !(cpu_a[23:22] == 2'b00 && (ram_ref || !dcyc_n)))
-		   as_n_cnt <= as_n_cnt + 4'd1;
-	  end
-   end else
-	 as_n_cnt <= 4'd0;
+	if (reset) cpu_16mhz <= 1'b0;
+	else if (mhz8_en2 && cpu_as_n) cpu_16mhz <= mste_16mhz;
 end
 
-wire rom = !cpu_as_n && (cpu_a[23:18] == 6'b111111);
-wire ram = !cpu_as_n && (cpu_a[23:22] == 2'b00);   
-	 
-wire mcu_dtack_n_adj = 
-	 !cpu_16mhz_enable ? mcu_dtack_n:      // normal dtack in non-turbo mode
-//	 (rom && as_n_cnt<6)?1'b1:  // suppress dtack at begin of rom cycle
-//	 (ram && as_n_cnt<6)?1'b1:  // suppress dtack at begin of ram cycle
-	 (as_n_cnt<7)?1'b1:  // suppress dtack at begin of cycle
-	 mcu_dtack_n;
+wire		phi1 = cpu_16mhz ?  clk16 : mhz8_en1;
+wire		phi2 = cpu_16mhz ? ~clk16 : mhz8_en2;
+
+// Accesses handled by the 8 MHz bus (GSTMCU, MFP, ...): the 8 MHz CPU samples
+// DTACK on an mhz8_en2 cycle E and latches the data one 8 MHz clock later (E+4).
+// The 16 MHz CPU latches one 16 MHz clock after sampling DTACK, so it gets DTACK
+// two clk32 cycles later: it samples on E+2 and latches on E+4 like the 8 MHz CPU.
+// Its bus cycles thus end exactly where the 8 MHz bus cycle would have ended.
+// (the read and write halves of a read-modify-write cycle (TAS) are separate)
+//
+// The GSTMCU acknowledges ROM cycles at once, so at 16 MHz the CPU reads ROM
+// without wait states. The ROM here is a SPI flash that needs about 300ns per
+// word, so a 16 MHz ROM cycle is held until it has delivered the data.
+localparam ROM16_WAIT = 4'd10;   // clk32 cycles from ROM select to data
+reg  [3:0] rom_cnt;
+always @(posedge clk_32) begin
+	if (rom_n) rom_cnt <= 4'd0;
+	else if (rom_cnt != 4'hf) rom_cnt <= rom_cnt + 4'd1;
+end
+// the CPU latches the data 2-3 clk32 cycles after it sees DTACK
+wire rom_ready = !rom_n && rom_cnt >= ROM16_WAIT - 4'd2;
+
+reg  dtack16_d, dtack16, cpu_rw_d;
+always @(posedge clk_32) begin
+	cpu_rw_d  <= cpu_rw;
+	dtack16_d <= !dtack_n && !cpu_as_n && cpu_rw == cpu_rw_d && (rom_n ? mhz8_en2 : rom_ready);
+	if (cpu_as_n || cpu_rw != cpu_rw_d) dtack16 <= 1'b0;
+	else if (dtack16_d) dtack16 <= 1'b1;
+end
+
+wire cpu_dtack_n = cpu_16mhz ? !dtack16 : dtack_n;
+
+// At 16 MHz the CPU's AS reaches the 8 MHz bus (GSTMCU) through a synchronizer,
+// so a bus cycle that starts late in an 8 MHz bus slot has to wait for the next one.
+// It is released at once at the end of the cycle. With AS taken over on mhz8_en1
+// a loop that only waits for the bus runs exactly as fast as at 8 MHz, and
+// CoreMark gets the same 16 MHz/8 MHz ratio as on a real Mega STE.
+reg  as16_sync_n;
+always @(posedge clk_32) begin
+	if (cpu_as_n) as16_sync_n <= 1'b1;
+	else if (mhz8_en1) as16_sync_n <= 1'b0;
+end
+assign as16_wait = cpu_16mhz && !cpu_as_n && as16_sync_n;
 
 fx68k fx68k (
 	.clk        ( clk_32     ),
@@ -617,7 +641,7 @@ fx68k fx68k (
 	.BGn        ( blitter_bg_n  ),
 	.oRESETn    ( cpu_reset_n_o ),
 	.oHALTEDn   (),
-	.DTACKn     ( dtack_n    ),
+	.DTACKn     ( cpu_dtack_n ),
 	.VPAn       ( vpa_n      ),
 	.BERRn      ( berr_n     ),
 	.HALTn      ( 1'b1       ),
@@ -876,8 +900,8 @@ assign Clks.aRESETn = !peripheral_reset;
 assign Clks.sReset = !porb | peripheral_reset;
 assign Clks.pwrUp = !porb;
 
-assign Clks.enPhi1 = cpu_16mhz_enable? clk16_en:mhz8_en1;
-assign Clks.enPhi2 = cpu_16mhz_enable?~clk16_en:mhz8_en2;
+assign Clks.enPhi1 = mhz8_en1;   // the blitter always runs at 8 MHz
+assign Clks.enPhi2 = mhz8_en2;
 assign Clks.anyPhi = Clks.enPhi2 | Clks.enPhi1;
 
 assign { Clks.extReset, Clks.phi1, Clks.phi2} = 3'b000;
@@ -894,8 +918,8 @@ stBlitter stBlitter(
     .aRESETn    (!peripheral_reset),
     .pwrUp      (!porb),
 
-    .enPhi1     (cpu_16mhz_enable? clk16_en:mhz8_en1),
-    .enPhi2     (cpu_16mhz_enable?~clk16_en:mhz8_en2),
+    .enPhi1     (mhz8_en1),     // the blitter always runs at 8 MHz
+    .enPhi2     (mhz8_en2),
 `endif    
 	.ASn      ( as_n | ~blitter_en ),
 	.RWn      ( cpu_rw ),
