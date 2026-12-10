@@ -82,6 +82,7 @@
         <efx:design_file name="../../misc/sdcmd_ctrl.v" version="default" library="default" />
         <efx:design_file name="../sector_dpram.v" version="default" library="default" />
         <efx:design_file name="../../atarist/atarist.v" version="default" library="default" />
+        <efx:design_file name="../../atarist/mste_cache.v" version="default" library="default" />
         <efx:top_vhdl_arch name="" />
     </efx:design_info>
     <efx:constraint_info>
