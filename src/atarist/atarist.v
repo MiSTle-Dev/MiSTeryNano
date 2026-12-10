@@ -214,6 +214,7 @@ wire [15:0] cache_dout;
 // wait, and a hit never leaves it. (Not using cache_hit here keeps the tag
 // compare out of the GSTMCU's half-cycle paths.)
 wire        cpu_as_hidden = as16_wait;
+wire        gstmcu_as_n;    // as_n | cpu_as_hidden, see below
 
 assign rom_addr = mbus_a; // cpu_a;
    
@@ -249,6 +250,7 @@ wire        as_n = blitter_has_bus ? blitter_as_n : cpu_as_n;
 wire        rw = blitter_has_bus ? blitter_rw_n : cpu_rw;
 wire        uds_n = blitter_has_bus ? blitter_ds_n : cpu_uds_n;
 wire        lds_n = blitter_has_bus ? blitter_ds_n : cpu_lds_n;
+wire        cpu_has_bus = !blitter_has_bus;
 wire [23:1] mbus_a = blitter_has_bus ? blitter_addr : cpu_a;
 // dout from the current bus master - TODO: merge with cpu_din after adding output enables to GSTMCU
 wire [15:0] mbus_dout = !rdat_n ? shifter_dout :
@@ -267,6 +269,7 @@ wire        as_n = cpu_as_n;
 wire        rw = cpu_rw;
 wire        uds_n = cpu_uds_n;
 wire        lds_n = cpu_lds_n;
+wire        cpu_has_bus = 1'b1;
 wire [23:1] mbus_a = cpu_a;
 wire [15:0] mbus_dout = !rdat_n ? shifter_dout :
                         !rom_n   ? rom_data_out :
@@ -440,7 +443,7 @@ gstmcu gstmcu (
 	.FC0        ( fc0 ),
 	.FC1        ( fc1 ),
 	.FC2        ( fc2 ),
-	.AS_N       ( as_n | cpu_as_hidden ),
+	.AS_N       ( gstmcu_as_n ),
 	.RW         ( rw ),
 	.UDS_N      ( uds_n ),
 	.LDS_N      ( lds_n ),
@@ -628,6 +631,16 @@ always @(posedge clk_32) begin
 	else if (mhz8_en1) as16_sync_n <= 1'b0;
 end
 assign as16_wait = cpu_16mhz && !cpu_as_n && as16_sync_n;
+
+// The AS that the GSTMCU sees is as_n | cpu_as_hidden, written so that it doesn't
+// glitch: cpu_as_hidden contains !cpu_as_n, so when the CPU's AS falls, as_n
+// falls and cpu_as_hidden rises at the same time and the OR could pulse low. The
+// GSTMCU decodes AS combinationally (e.g. the ROM select for the flash), so such
+// a pulse could start a ROM read for a cycle that's then a cache hit, and the
+// next real ROM read would find the flash busy. Since x | (!x & y) == x | y and
+// cpu_as_n is high while the Blitter has the bus, this is the same without the
+// hazard: only one input changes at a time.
+assign gstmcu_as_n = as_n | (cpu_has_bus && cpu_16mhz && as16_sync_n);
 
 // fx68k samples DTACK on a phi2 and takes the read data on the next phi2,
 // where a write cycle ends as well. cpu_latch16 marks that phi2: the cache
