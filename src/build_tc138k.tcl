@@ -4,6 +4,7 @@ add_file tang/console138k/top.sv
 add_file atarist/acia.v
 add_file atarist/acsi.v
 add_file atarist/atarist.v
+add_file atarist/mste_cache.v
 add_file atarist/cubase2_dongle.v
 add_file atarist/cubase3_dongle.v
 add_file atarist/dma.v

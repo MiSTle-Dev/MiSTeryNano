@@ -205,10 +205,12 @@ wire        mste_dtack;
 wire        mste_oe;
 wire [15:0] mste_dout;
 wire        mste_16mhz, mste_cache;
+wire        cache_hit;
 wire        as16_wait;
-// a CPU bus cycle that the GSTMCU doesn't see yet: at 16 MHz, a cycle
-// waiting for the 8 MHz bus
-wire        cpu_as_hidden = as16_wait;
+wire [15:0] cache_dout;
+// a CPU bus cycle that the GSTMCU doesn't see (yet): a cache hit or, at
+// 16 MHz, a cycle waiting for the 8 MHz bus
+wire        cpu_as_hidden = cache_hit | as16_wait;
 
 assign rom_addr = mbus_a; // cpu_a;
    
@@ -227,6 +229,7 @@ assign      cpu_din =
 // STE only       {joyrh_n ? 8'hff : ste_joy_in[15:8], joyrl_n ? 8'hff : ste_joy_in[7:0]} &
               {12'hfff, (rtccs_n & rw) ? 4'hf : rtc_data_out} &
               (mste_oe ? mste_dout : 16'hffff) &
+              (cache_hit ? cache_dout : 16'hffff) &
               {mcu_oe_h ? mcu_dout[15:8] : 8'hff, mcu_oe_l ? mcu_dout[7:0] : 8'hff};
 
 // Shifter signals
@@ -608,19 +611,48 @@ always @(posedge clk_32) begin
 	else if (dtack16_d) dtack16 <= 1'b1;
 end
 
-wire cpu_dtack_n = cpu_16mhz ? !dtack16 : dtack_n;
+wire cpu_dtack_n = cpu_16mhz ? !(dtack16 || cache_hit) : dtack_n;
 
 // At 16 MHz the CPU's AS reaches the 8 MHz bus (GSTMCU) through a synchronizer,
 // so a bus cycle that starts late in an 8 MHz bus slot has to wait for the next one.
 // It is released at once at the end of the cycle. With AS taken over on mhz8_en1
 // a loop that only waits for the bus runs exactly as fast as at 8 MHz, and
 // CoreMark gets the same 16 MHz/8 MHz ratio as on a real Mega STE.
+// (a TAS whose read half hits the cache synchronizes its write half)
 reg  as16_sync_n;
 always @(posedge clk_32) begin
-	if (cpu_as_n) as16_sync_n <= 1'b1;
+	if (cpu_as_n || cache_hit) as16_sync_n <= 1'b1;
 	else if (mhz8_en1) as16_sync_n <= 1'b0;
 end
 assign as16_wait = cpu_16mhz && !cpu_as_n && as16_sync_n;
+
+// fx68k samples DTACK on a phi2 and takes the read data on the next phi2,
+// where a write cycle ends as well. cpu_latch16 marks that phi2: the cache
+// stores what is on the bus then.
+reg  dtack16_seen;
+always @(posedge clk_32) begin
+	if (cpu_as_n || cpu_rw != cpu_rw_d) dtack16_seen <= 1'b0;
+	else if (phi2) dtack16_seen <= dtack16;
+end
+wire cpu_latch16 = cpu_16mhz && phi2 && dtack16_seen && !cpu_as_n;
+
+// Mega STE cache: only works at 16 MHz. A hit is a zero wait state cycle.
+mste_cache cache (
+	.clk       ( clk_32 ),
+	.enable    ( cpu_16mhz && mste_cache ),
+	.flush     ( reset || peripheral_reset || !blitter_bgack_n || !berr_n ),  // BGACK of DMA or Blitter
+	.addr      ( cpu_a ),
+	.as_n      ( cpu_as_n ),
+	.rw        ( cpu_rw ),
+	.uds_n     ( cpu_uds_n ),
+	.lds_n     ( cpu_lds_n ),
+	.supervisor( cpu_fc2 ),
+	.din       ( cpu_dout ),
+	.bus_din   ( cpu_din ),
+	.bus_latch ( cpu_latch16 ),
+	.hit       ( cache_hit ),
+	.dout      ( cache_dout )
+);
 
 fx68k fx68k (
 	.clk        ( clk_32     ),
