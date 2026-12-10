@@ -631,13 +631,15 @@ assign as16_wait = cpu_16mhz && !cpu_as_n && as16_sync_n;
 
 // fx68k samples DTACK on a phi2 and takes the read data on the next phi2,
 // where a write cycle ends as well. cpu_latch16 marks that phi2: the cache
-// stores what is on the bus then.
+// stores what is on the bus then. (In a read-modify-write cycle (TAS) AS stays
+// low after the read and dtack16_seen stays set, but the data strobes go high:
+// the phi2s until the write starts must not store anything.)
 reg  dtack16_seen;
 always @(posedge clk_32) begin
 	if (cpu_as_n || cpu_rw != cpu_rw_d) dtack16_seen <= 1'b0;
 	else if (phi2) dtack16_seen <= dtack16;
 end
-wire cpu_latch16 = cpu_16mhz && phi2 && dtack16_seen && !cpu_as_n;
+wire cpu_latch16 = cpu_16mhz && phi2 && dtack16_seen && !cpu_as_n && (!cpu_uds_n || !cpu_lds_n);
 
 // Mega STE cache: only works at 16 MHz. A hit is a zero wait state cycle.
 mste_cache cache (
