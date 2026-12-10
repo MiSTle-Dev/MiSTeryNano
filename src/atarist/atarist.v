@@ -208,9 +208,12 @@ wire        mste_16mhz, mste_cache;
 wire        cache_hit;
 wire        as16_wait;
 wire [15:0] cache_dout;
-// a CPU bus cycle that the GSTMCU doesn't see (yet): a cache hit or, at
-// 16 MHz, a cycle waiting for the 8 MHz bus
-wire        cpu_as_hidden = cache_hit | as16_wait;
+// a CPU bus cycle that the GSTMCU doesn't see (yet): at 16 MHz, a cycle
+// waiting for the 8 MHz bus. That includes all cache hits: the cache
+// decides in the first clk32 cycle of AS, before a cycle can leave the
+// wait, and a hit never leaves it. (Not using cache_hit here keeps the tag
+// compare out of the GSTMCU's half-cycle paths.)
+wire        cpu_as_hidden = as16_wait;
 
 assign rom_addr = mbus_a; // cpu_a;
    
