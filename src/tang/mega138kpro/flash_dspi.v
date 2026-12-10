@@ -20,6 +20,11 @@ module flash
  input		   clk,
  input		   resetn,
  output		   ready, 
+ input             stream_en,  // read ahead: not supported here
+ output            stream_ok,
+ input             stream_hit,
+ input             stream_buf,
+ input [3:0]       stream_word,
 
  // chipset read interface
  input [21:0]	   address, // 16 bit word address
@@ -93,6 +98,8 @@ assign dspi_out =
    
 wire [1:0] dspi_in = { mspi_do, mspi_di };  
    
+assign stream_ok = 1'b0;
+
 always @(posedge clk or negedge resetn) begin
    reg csD, csD2;
    

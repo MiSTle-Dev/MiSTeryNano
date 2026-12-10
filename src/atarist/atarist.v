@@ -100,6 +100,11 @@ module atarist (
 	output wire		   rom_n, 
 	output wire [23:1] rom_addr,
 	input wire [15:0]  rom_data_out,
+	output wire		   rom_stream,      // ask the flash controller to read ahead
+	input wire		   rom_stream_ok,   // the flash controller can read ahead
+	output wire		   rom_stream_hit,  // this ROM cycle reads word rom_stream_word
+	output wire [3:0]  rom_stream_word,  // of the stream in buffer rom_stream_buf
+	output wire		   rom_stream_buf,   // (or the buffer for a new stream)
 				
 	// export all LEDs
 	output wire [3:0]  leds
@@ -597,22 +602,110 @@ wire		phi2 = cpu_16mhz ? ~clk16 : mhz8_en2;
 // Its bus cycles thus end exactly where the 8 MHz bus cycle would have ended.
 // (the read and write halves of a read-modify-write cycle (TAS) are separate)
 //
-// The GSTMCU acknowledges ROM cycles at once, so at 16 MHz the CPU reads ROM
-// without wait states. The ROM here is a SPI flash that needs about 300ns per
-// word, so a 16 MHz ROM cycle is held until it has delivered the data.
+// The GSTMCU acknowledges ROM cycles at once, so at 16 MHz ROM cycles end
+// like all other bus cycles. The ROM here is a SPI flash that needs about
+// 300ns for a random read, so a ROM cycle is held until the data is there.
+// To hide most of that, the flash controller reads ahead at 16 MHz: after a
+// random read it streams the next STREAM_WORDS words, one every 8 flash clocks
+// (2.56 clk32). Which words the stream holds is decided here, and since the
+// timing is fixed it's known here when a word has arrived (see flash_dspi.v).
 localparam ROM16_WAIT = 4'd10;   // clk32 cycles from ROM select to data
 reg  [3:0] rom_cnt;
 always @(posedge clk_32) begin
 	if (rom_n) rom_cnt <= 4'd0;
 	else if (rom_cnt != 4'hf) rom_cnt <= rom_cnt + 4'd1;
 end
-// the CPU latches the data 2-3 clk32 cycles after it sees DTACK
-wire rom_ready = !rom_n && rom_cnt >= ROM16_WAIT - 4'd2;
+
+// (only for the CPU: the Blitter's ROM reads aren't held until the word is there)
+assign rom_stream = cpu_16mhz && rom_stream_ok && cpu_has_bus;
+
+localparam STREAM_WORDS = 4'd15;  // words streamed after a random read, as in flash_dspi.v
+
+// The flash controller has two stream buffers, so code and data read from ROM
+// in turn each keep their stream. A new stream goes into the buffer that was
+// used less recently. Only the newest stream (in buffer rs_cur) may still be
+// running, its words arrive at fixed times after its random read. A stream
+// that a new one ended early keeps the words that had arrived (rs_avail).
+reg  [17:1] rs_base[0:1];  // address of the random read a stream started with
+reg  [1:0]  rs_valid = 2'b00;
+reg  [4:0]  rs_avail[0:1]; // words of an ended stream that can be read
+reg         rs_cur = 1'b0; // buffer of the newest stream
+reg         rs_mru = 1'b0; // buffer used last
+reg  [5:0]  rs_cnt = 6'd63; // clk32 cycles since the newest stream's read (like rom_cnt)
+reg         rs_late = 1'b0; // that read had to end a stream first (2 flash clocks)
+reg         rs_hit = 1'b0;  // the current ROM cycle reads word rs_k of a stream
+reg         rs_hit_cur;    // of the newest stream
+reg  [3:0]  rs_k;
+reg         rs_rom_n;
+reg         rs_new = 1'b0; // a new stream starts with this ROM cycle
+reg  [17:1] rs_next;
+reg  [4:0]  rs_cur_avail;
+
+// Words of the newest stream that have arrived: word 0 is there at rs_cnt ==
+// ROM16_WAIT-2 (+1 if late), word k 8*k flash clocks later. That's 2.56*k
+// clk32 with the HDMI build's clocks, and 2.59*k with the LCD build's 32.4 MHz.
+// Counting 8/3 clk32 per word covers both: word k is there once
+// rs_cnt - t0 >= 8*k/3, i.e. k <= (rs_cnt - t0) * 3/8.
+wire [6:0]  rs_x = { 1'b0, rs_cnt } - (ROM16_WAIT - 7'd2 + rs_late);
+wire [7:0]  rs_x3 = rs_x[5:0] * 2'd3;
+wire [4:0]  rs_arrived = rs_x[6] ? 5'd0 :
+                         rs_x3[7:3] >= STREAM_WORDS ? STREAM_WORDS + 5'd1 :
+                         rs_x3[7:3] + 5'd1;
+
+// The flash controller takes these at some point during the ROM cycle, so the
+// streams only change between ROM cycles. The address is stable well before
+// rom_n goes low.
+wire [17:0] rs_diff0 = { 1'b0, rom_addr[17:1] } - { 1'b0, rs_base[0] };
+wire [17:0] rs_diff1 = { 1'b0, rom_addr[17:1] } - { 1'b0, rs_base[1] };
+wire rs_in0 = rs_valid[0] && rs_diff0 <= STREAM_WORDS && (rs_cur == 1'b0 || rs_diff0[3:0] < rs_avail[0]);
+wire rs_in1 = rs_valid[1] && rs_diff1 <= STREAM_WORDS && (rs_cur == 1'b1 || rs_diff1[3:0] < rs_avail[1]);
+assign rom_stream_hit  = rom_stream && (rs_in0 || rs_in1);
+assign rom_stream_buf  = rom_stream_hit ? !rs_in0 : !rs_mru;
+assign rom_stream_word = rs_in0 ? rs_diff0[3:0] : rs_diff1[3:0];
+
+always @(posedge clk_32) begin
+	rs_rom_n <= rom_n;
+	if (rs_cnt != 6'd63) rs_cnt <= rs_cnt + 6'd1;
+
+	if (!rom_n && rs_rom_n) begin
+		rs_hit <= rom_stream_hit;
+		rs_hit_cur <= rom_stream_buf == rs_cur;
+		rs_k <= rom_stream_word;
+		if (rom_stream_hit) rs_mru <= rom_stream_buf;
+		if (rom_stream && !rom_stream_hit) begin
+			rs_next <= rom_addr[17:1];
+			rs_new <= 1'b1;
+			rs_cnt <= 6'd1;
+			// the newest stream ran for 32+8*STREAM_WORDS flash clocks (48 clk32,
+			// 3 more for the request to reach the controller)
+			rs_late <= rs_cnt < 6'd51;
+			// if it's still running it ends now with the words that are there
+			rs_cur_avail <= rs_arrived;
+		end
+	end
+	if (rom_n && rs_new) begin
+		rs_avail[rs_cur] <= rs_cur_avail;
+		rs_cur <= !rs_mru;
+		rs_mru <= !rs_mru;
+		rs_base[!rs_mru] <= rs_next;
+		rs_valid[!rs_mru] <= 1'b1;
+		rs_new <= 1'b0;
+	end
+	if (!rom_stream) begin
+		rs_valid <= 2'b00;
+		rs_new <= 1'b0;
+	end
+end
+
+// the CPU latches the data 2 clk32 cycles after it sees DTACK
+wire rom_ready = !rom_n && (rs_hit ?
+	(rom_cnt != 4'd0 && (!rs_hit_cur || rs_k < rs_arrived)) :
+	(rom_cnt >= ROM16_WAIT - 4'd2 + rs_late));
 
 reg  dtack16_d, dtack16, cpu_rw_d;
 always @(posedge clk_32) begin
 	cpu_rw_d  <= cpu_rw;
-	dtack16_d <= !dtack_n && !cpu_as_n && cpu_rw == cpu_rw_d && (rom_n ? mhz8_en2 : rom_ready);
+	dtack16_d <= !dtack_n && !cpu_as_n && cpu_rw == cpu_rw_d && mhz8_en2 && (rom_n || rom_ready);
 	if (cpu_as_n || cpu_rw != cpu_rw_d) dtack16 <= 1'b0;
 	else if (dtack16_d) dtack16 <= 1'b1;
 end

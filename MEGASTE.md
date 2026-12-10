@@ -56,22 +56,29 @@ Tang Nano 20K, compared with a real Mega STE:
 | Mode            | MiSTeryNano | Real Mega STE |
 |-----------------|------------:|--------------:|
 | 8 MHz           | 1.932       | 1.92          |
-| 16 MHz          | 2.122       | 2.12          |
+| 16 MHz          | 2.133       | 2.12          |
 | 16 MHz + cache  | 3.647       | 3.62          |
 
-MiSTeryNano is about 0.6% faster than the real machine in all three modes,
-which already shows at 8 MHz. The step from 8 to 16 MHz and from no cache to
-cache matches the real machine to within 0.5%.
+MiSTeryNano is 0.5 to 0.75% faster than the real machine in all three
+modes, which already shows at 8 MHz. The step from 8 to 16 MHz and from no
+cache to cache matches the real machine to within 0.5%.
 
 ## Limitations
 
-* The ROM is read from SPI flash, which needs about 300 ns per word. The
-  GSTMCU acknowledges ROM accesses at once, so at 16 MHz a ROM cycle is held
-  until the flash has delivered the word. At 16 MHz without the cache, code
-  that runs in ROM (TOS, GEM) therefore takes up to about 1.6 times as long as
-  with a zero wait state ROM, which is what the real machine is believed to
-  have, and slightly slower than at 8 MHz. With the cache on, ROM code
-  runs from the cache and this doesn't matter.
+* The ROM is read from SPI flash, which needs about 300 ns for a random
+  read. On the real machine the GSTMCU acknowledges ROM accesses at once, so
+  a 16 MHz ROM cycle ends at the next 8 MHz bus slot like any other bus
+  cycle. To get there, the Tang Nano 20K flash controller reads ahead at
+  16 MHz: after each random read it fetches the next 15 words, which then
+  arrive every 80 ns. It keeps two such streams, so that code and data read
+  from ROM in turn each have their own. Only the random reads, when ROM code
+  jumps far or starts reading data elsewhere, take longer than on the real
+  machine. In simulation, ROM code at 16 MHz without the cache (a TOS boot,
+  loops that read code or data from ROM) runs within 1% of a zero wait
+  state ROM, against up to 1.6 times as long without read ahead. Other
+  boards don't read ahead (yet): there, at 16 MHz without the cache, ROM
+  code is slightly slower than at 8 MHz. With the cache on, ROM code runs
+  from the cache and this hardly matters.
 * SCU interrupt masking is not implemented: all interrupts get through, as on
   the STE. TOS enables the same ones anyway.
 * There is no VME bus.

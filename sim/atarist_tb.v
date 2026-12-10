@@ -228,6 +228,11 @@ atarist atarist (
         .rom_n(rom_n), 
         .rom_addr(rom_addr),
         .rom_data_out(rom_data_out),
+        .rom_stream(),
+        .rom_stream_ok(1'b0),
+        .rom_stream_hit(),
+        .rom_stream_word(),
+        .rom_stream_buf(),
 	
         // export all LEDs
         .leds(leds)
