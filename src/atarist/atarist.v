@@ -80,6 +80,7 @@ module atarist (
 
     // enable STE and extra 8MB ram
     input wire		   ste,
+    input wire		   mste,         // Mega STE (requires ste)
     input wire		   enable_extra_ram,
     input wire		   blitter_en,
     input [1:0]		   floppy_protected, // floppy A/B write protect
@@ -199,6 +200,12 @@ wire [15:0] blitter_data_out;
 
 wire [15:0] dma_data_out;
 
+// Mega STE SCU and cache/cpu control registers (defined below)
+wire        mste_dtack;
+wire        mste_oe;
+wire [15:0] mste_dout;
+wire        mste_16mhz, mste_cache;
+
 assign rom_addr = mbus_a; // cpu_a;
    
 wire [7:0] snd_data_out;  
@@ -215,6 +222,7 @@ assign      cpu_din =
 // STE only       {12'hfff, button_n ? 4'hf : ste_buttons} &
 // STE only       {joyrh_n ? 8'hff : ste_joy_in[15:8], joyrl_n ? 8'hff : ste_joy_in[7:0]} &
               {12'hfff, (rtccs_n & rw) ? 4'hf : rtc_data_out} &
+              (mste_oe ? mste_dout : 16'hffff) &
               {mcu_oe_h ? mcu_dout[15:8] : 8'hff, mcu_oe_l ? mcu_dout[7:0] : 8'hff};
 
 // Shifter signals
@@ -239,7 +247,7 @@ wire [15:0] mbus_dout = !rdat_n ? shifter_dout :
                         ~rdy_i ? dma_data_out :
                         cpu_dout;
 
-wire        dtack_n = mcu_dtack_n_adj & ~mfp_dtack & blitter_dtack_n;
+wire        dtack_n = mcu_dtack_n_adj & ~mfp_dtack & blitter_dtack_n & ~mste_dtack;
 `else
 // combined bus signals
 wire        fc0 = cpu_fc0;
@@ -255,7 +263,7 @@ wire [15:0] mbus_dout = !rdat_n ? shifter_dout :
                         ~rdy_i ? dma_data_out :
                         cpu_dout;
 
-wire        dtack_n = mcu_dtack_n_adj & ~mfp_dtack;
+wire        dtack_n = mcu_dtack_n_adj & ~mfp_dtack & ~mste_dtack;
 
 // remove blitter from br/bg/bgack chains (keeping some of the blitter signal names)
 assign blitter_br_n = 1'b1;
@@ -266,6 +274,133 @@ assign blitter_data_out = 16'h0000;
 wire blitter_irq_n = 1'b1;
 
 `endif
+
+/* ------------------------------------------------------------------------------ */
+/* ------------------------- Mega STE SCU and cache control --------------------- */
+/* ------------------------------------------------------------------------------ */
+
+// The Mega STE answers in two places where the STE gives a bus error
+// (real machine bus error dumps, byte and word access):
+// - $FF8E00-$FF8E0F, the SCU (system control unit). An 8 bit device on the
+//   lower data lines: byte access works on odd addresses only, word access everywhere.
+// - $FF8E20-$FF8E23, the cache/processor control. $FF8E21 bit 0 = cache enable,
+//   bit 1 = 16 MHz. The cache can't be enabled at 8 MHz (it reads back as 0 then).
+// TOS 2.06 detects a Mega STE by reading $FF8E09 without a bus error.
+// - $FF8C80-$FF8C87, the SCC (Z85C30) for the second serial port and LAN. TOS
+//   2.06 sets it up at boot and crashes if it isn't there. Only its registers are
+//   modelled: no ports, the transmitter is always empty and nothing is received.
+// Not implemented: SCU interrupt masking, VME.
+
+wire mste_io  = mste && iodevice;
+wire scu_sel  = mste_io && mbus_a[15:4] == 12'h8e0 && !lds_n;
+wire mctl_sel = mste_io && mbus_a[15:2] == 14'h2388 && (!lds_n || !uds_n);
+wire scc_sel  = mste_io && mbus_a[15:3] == 13'h1190 && (!lds_n || !uds_n);
+
+reg [7:0] scu_sys_mask, scu_sys_int, scu_vme_int, scu_gpr1, scu_gpr2, scu_vme_mask;
+reg [7:0] mste_ctl;
+
+assign mste_dtack = scu_sel || mctl_sel || scc_sel;
+assign mste_oe    = (scu_sel || mctl_sel || scc_sel) && rw;
+assign mste_16mhz = mste && mste_ctl[1];
+assign mste_cache = mste && mste_ctl[0];
+
+reg [7:0] scu_dout;
+always @(*) begin
+	case(mbus_a[3:1])
+		3'd0: scu_dout = scu_sys_mask;  // $FF8E01 system interrupt mask
+		3'd1: scu_dout = 8'h00;         // $FF8E03 system interrupt state (not modelled)
+		3'd2: scu_dout = scu_sys_int;   // $FF8E05 system interrupter
+		3'd3: scu_dout = scu_vme_int;   // $FF8E07 VME interrupter
+		3'd4: scu_dout = scu_gpr1;      // $FF8E09 general purpose register 1
+		3'd5: scu_dout = scu_gpr2;      // $FF8E0B general purpose register 2
+		3'd6: scu_dout = scu_vme_mask;  // $FF8E0D VME interrupt mask
+		3'd7: scu_dout = 8'h00;         // $FF8E0F VME interrupt state (not modelled)
+	endcase
+end
+
+// SCC: $FF8C81 control A, $FF8C83 data A, $FF8C85 control B, $FF8C87 data B.
+// Control accesses go to the register selected by the previous write to
+// register 0, then the pointer returns to 0.
+reg  [3:0] scc_ptr;
+reg  [7:0] scc_wr2, scc_wr12[0:1], scc_wr13[0:1], scc_wr15[0:1];
+reg        scc_sel_d, scc_rw_l, scc_data_l, scc_ch_l, scc_lds_l;
+reg  [7:0] scc_din_l;
+wire       scc_ch = mbus_a[2];     // 0: channel A, 1: channel B
+reg  [7:0] scc_dout;
+always @(*) begin
+	scc_dout = 8'h00;
+	if (!mbus_a[1]) begin
+		case (scc_ptr)
+			4'd0, 4'd4:   scc_dout = 8'h04;                // RR0: transmit buffer empty
+			4'd1, 4'd5:   scc_dout = 8'h01;                // RR1: all sent
+			4'd2, 4'd6:   scc_dout = scc_wr2;              // RR2: interrupt vector
+			4'd12:        scc_dout = scc_wr12[scc_ch];     // RR12/13: baud rate
+			4'd9, 4'd13:  scc_dout = scc_wr13[scc_ch];
+			4'd11, 4'd15: scc_dout = scc_wr15[scc_ch];     // RR15: interrupt enables
+			default:      scc_dout = 8'h00;
+		endcase
+	end
+end
+
+always @(posedge clk_32) begin
+	scc_sel_d <= scc_sel;
+	if (scc_sel) begin
+		scc_rw_l   <= rw;
+		scc_data_l <= mbus_a[1];
+		scc_ch_l   <= mbus_a[2];
+		scc_lds_l  <= !lds_n;
+		scc_din_l  <= mbus_dout[7:0];
+	end
+	if (peripheral_reset) begin
+		scc_ptr <= 4'd0;
+	end else if (scc_sel_d && !scc_sel && !scc_data_l) begin
+		// end of a control register access
+		if (scc_rw_l || !scc_lds_l)
+			scc_ptr <= 4'd0;
+		else if (scc_ptr == 4'd0)
+			scc_ptr <= { scc_din_l[5:3] == 3'b001, scc_din_l[2:0] };
+		else begin
+			scc_ptr <= 4'd0;
+			case (scc_ptr)
+				4'd2:  scc_wr2 <= scc_din_l;
+				4'd12: scc_wr12[scc_ch_l] <= scc_din_l;
+				4'd13: scc_wr13[scc_ch_l] <= scc_din_l;
+				4'd15: scc_wr15[scc_ch_l] <= scc_din_l;
+				default: ;
+			endcase
+		end
+	end
+end
+
+assign mste_dout = scc_sel ? { 8'hff, scc_dout } :
+                   scu_sel ? { 8'hff, scu_dout } :
+                   (mbus_a[1] == 1'b0) ? { 8'hff, mste_ctl } : 16'hffff;
+
+always @(posedge clk_32) begin
+	if (!porb) scu_gpr2 <= 8'h00;          // only cleared at power up
+	if (peripheral_reset) begin
+		scu_sys_mask <= 8'h00;
+		scu_sys_int  <= 8'h00;
+		scu_vme_int  <= 8'h00;
+		scu_vme_mask <= 8'h00;
+		scu_gpr1     <= 8'h01;              // as in Hatari: "TOS v2/v3 crash unless gpr1 is 1"
+		mste_ctl     <= 8'h00;              // 8 MHz, no cache
+	end else if (!rw) begin
+		if (scu_sel) begin
+			case(mbus_a[3:1])
+				3'd0: scu_sys_mask <= mbus_dout[7:0];
+				3'd2: scu_sys_int  <= mbus_dout[7:0];
+				3'd3: scu_vme_int  <= mbus_dout[7:0];
+				3'd4: scu_gpr1     <= mbus_dout[7:0];
+				3'd5: scu_gpr2     <= mbus_dout[7:0];
+				3'd6: scu_vme_mask <= mbus_dout[7:0];
+				default: ;
+			endcase
+		end
+		if (mctl_sel && mbus_a[1] == 1'b0 && !lds_n)
+			mste_ctl <= { mbus_dout[7:1], mbus_dout[0] & mbus_dout[1] };
+	end
+end
 
 /* ------------------------------------------------------------------------------ */
 /* ------------------------------ GSTMCU + Shifter ------------------------------ */

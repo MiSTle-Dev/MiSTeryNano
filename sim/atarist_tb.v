@@ -208,6 +208,7 @@ atarist atarist (
 	
 	// enable STE and extra 8MB ram
         .ste(1'b0),
+        .mste(1'b0),
         .enable_extra_ram(1'b0),
         .blitter_en(1'b1),
 	.floppy_protected(1'b1), // floppy A/B write protect

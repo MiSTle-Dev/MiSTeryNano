@@ -606,7 +606,8 @@ atarist atarist (
 
     // external configurations
     .blitter_en(system_chipset >= 2'd1),    // MegaST (1) or STE (2)
-    .ste(system_chipset >= 2'd2),           // STE (2)
+    .ste(system_chipset >= 2'd2),           // STE (2) or Mega STE (3)
+    .mste(system_chipset == 2'd3),          // Mega STE (3)
     .enable_extra_ram(system_memory),       // enable extra ram
     .floppy_protected(system_floppy_wprot), // floppy write protection
     .cubase_en(system_cubase_en),           // enable cubase dongles
