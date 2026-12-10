@@ -85,8 +85,5 @@ cache matches the real machine to within 0.5%.
 * Only tested on the Tang Nano 20K. It also builds for the Tang Primer 25K
   and Tang Console 60K, but hasn't been tried on them. The cache needs 16
   more block RAMs.
-* One build of a logically equivalent version of this design hung soon
-  after boot with the cache on, although its timing report was clean;
-  other builds of the same logic work. If a new build behaves oddly at
-  16 MHz with the cache on, but not without it, suspect the place and
-  route result before the HDL.
+* High density floppies (1.44 MB) aren't supported: the Mega STE's floppy
+  density register at `$FF860E` isn't implemented.
