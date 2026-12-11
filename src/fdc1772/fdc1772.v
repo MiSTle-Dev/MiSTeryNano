@@ -209,6 +209,28 @@ always @(posedge clkcpu) begin
 	end
 end
 
+// A real drive's write protect sensor is blocked while a disk is inserted or
+// ejected. The Atari TOS samples the write protect status bit every few VBLs
+// (flopvbl) and only checks a disk for a change (Mediach) after it has seen
+// it set: without that it keeps using the directory and FAT of the previous
+// disk, and even writes them to the new one. So an image change shows write
+// protect in the status for about a second (2^23 8 MHz ticks), whatever
+// command ran last.
+reg [22:0] fdn_change [0:FD_NUM-1];
+initial begin : change_init
+	integer i;
+	for(i = 0; i < FD_NUM; i = i+1) fdn_change[i] = 23'd0;
+end
+
+always @(posedge clkcpu) begin : change_cnt
+	integer i;
+
+	for(i = 0; i < FD_NUM; i = i+1'd1) begin
+		if (img_mounted[i]) fdn_change[i] <= {23{1'b1}};
+		else if (clk8m_en && fdn_change[i] != 23'd0) fdn_change[i] <= fdn_change[i] - 23'd1;
+	end
+end
+
 // -------------------------------------------------------------------------
 // ---------------------------- IRQ/DRQ handling ---------------------------
 // -------------------------------------------------------------------------
@@ -271,6 +293,7 @@ wire        fd_sector_data = fd_any ? fdn_sector_data[fdn] : 1'b0;
 wire        fd_dclk_en     = fd_any ? fdn_dclk[fdn]        : 1'b0;
 wire        fd_present     = fd_any ? fdn_present[fdn]     : 1'b0;
 wire        fd_writeprot   = fd_any ? img_wp[fdn]          : 1'b1;
+wire        fd_changing    = fd_any ? (fdn_change[fdn] != 23'd0) : 1'b0;
 
 wire        fd_doubleside  = fdn_doubleside[fdn];
 wire  [5:0] fd_spt         = fdn_spt[fdn];
@@ -973,7 +996,7 @@ end
 
 // the status byte
 wire [7:0] status = { (MODEL == 1 || MODEL == 3) ? !floppy_ready : motor_on,
-		      (cmd[7:5] == 3'b101 || cmd[7:4] == 4'b1111 || cmd_type_1) && fd_writeprot, // wrprot (only for write!)
+		      ((cmd[7:5] == 3'b101 || cmd[7:4] == 4'b1111 || cmd_type_1) && fd_writeprot) || fd_changing, // wrprot (only for write!), or disk change
 		      cmd_type_1?motor_spin_up_done:1'b0,  // data mark
 		      RNF,                                 // seek error/record not found
 		      1'b0,                                // crc error
