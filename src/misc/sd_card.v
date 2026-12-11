@@ -94,6 +94,8 @@ localparam [2:0] MCU_REQ_IDLE       = 3'd0,   // waitring for mcu requests
 				 MCU_WRITING        = 3'd7;   // MCU is writing to SD card
    
 reg [31:0] mcu_sector;   // sector requested by MCU
+reg        mcu_wr_err;   // last MCU sector write failed (reported in status byte bit 0)
+wire       wr_err_int;   // sd_rw: the write that just ended has failed (valid with done_int)
 
 // ===== keep track of Core requesting sector IO ======
 reg [2:0]  core_request;
@@ -135,6 +137,18 @@ wire [2:0] drive =
 		   (rstart[5] || wstart[5])?3'd5:
 		   (rstart[6] || wstart[6])?3'd6:
 		   3'd7;   
+
+// Read or write is taken from the request of that drive only. A request of
+// another drive pending at the same time (with its own sector) must never
+// turn a read of this drive into a write.
+wire drive_rd = rstart[drive];
+wire drive_wr = wstart[drive];
+
+// The request the MCU has last read with STATUS. Its CORE_RW answer (the
+// card sector) is only taken for that very request: a request dropped in
+// between (image change, reset) must not hand its sector to another one.
+reg [2:0]  st_drive, st_drive_n;
+reg [31:0] st_sector, st_sector_n;
 
 // The MCU may allow for direct SD card access if the image is
 // continous (not fragmeneted) on card. In that case only the
@@ -227,11 +241,16 @@ always @(posedge clk) begin
 	  // no MCU or core request by now
 	  mcu_request <= MCU_REQ_IDLE;	  
 	  core_request <= CORE_REQ_IDLE;	  
+	  mcu_wr_err <= 1'b0;
    end else begin
       image_mounted <= 8'b00000000;
 
 	  // handle MCU/core requests
-	  if(!busy_int && !done_int) begin
+	  // A request is only accepted while no other one has been started:
+	  // sd_rw raises busy a clock (or more) after the start, and a second
+	  // request accepted in between would change the sector and never be
+	  // served itself.
+	  if(!busy_int && !done_int && !rstart_int && !wstart_int) begin
 		 // honour requests if SD card is idle
 		 if(core_request == CORE_REQ_WRITE) begin
 			$display("sd_card.v: Process pending core write request");
@@ -298,8 +317,9 @@ always @(posedge clk) begin
 		 end
 		 
 		 else if(mcu_request == MCU_WRITING) begin
-			$display("sd_card.v: MCU SD write done");
+			$display("sd_card.v: MCU SD write done, err=%0d", wr_err_int);
 			mcu_request <= MCU_REQ_IDLE;
+			mcu_wr_err <= wr_err_int;
 		 end
 
 		 else
@@ -328,8 +348,8 @@ always @(posedge clk) begin
 			$display("sd_card.v: Direct request for drive %0d, sector %0d", drive, rsector);
 			
 			core_sector <= direct_start[drive] + rsector;
-			if(rstart_any) core_request <= CORE_REQ_READ;
-			if(wstart_any) core_request <= CORE_REQ_WRITE;
+			if(drive_rd) core_request <= CORE_REQ_READ;
+			if(drive_wr) core_request <= CORE_REQ_WRITE;
 		 end
 	  end
 	  
@@ -339,7 +359,10 @@ always @(posedge clk) begin
 			$display("sd_card.v: MCU start byte received: %0d", data_in);
 			
 			byte_cnt <= 4'd0;	    
-			data_out <= { card_stat, card_type, 2'b0 };
+			// bit 1: card busy with a request of the core, the MCU uses this
+			// to wait before it swaps images or reads sectors itself
+			// bit 0: the MCU's last sector write has failed
+			data_out <= { card_stat, card_type, (core_request != CORE_REQ_IDLE), mcu_wr_err };
 		 end else begin
 			// SDC CMD 1: STATUS
 			if(command == 8'd1) begin
@@ -347,12 +370,21 @@ always @(posedge clk) begin
 			   // the core wants to write or to read
 
 			   // only forward request if direct_enable has not been enabled by MCU
-			   if(byte_cnt == 4'd0) data_out <= direct_enable?8'h00:(rstart | wstart);
-			   if(byte_cnt == 4'd1) data_out <= rsector[31:24];
-			   if(byte_cnt == 4'd2) data_out <= rsector[23:16];
-			   if(byte_cnt == 4'd3) data_out <= rsector[15: 8];
+			   if(byte_cnt == 4'd0) begin
+				  data_out <= direct_enable?8'h00:(rstart | wstart);
+				  st_drive_n  <= drive;
+				  st_sector_n <= rsector;
+			   end
+			   if(byte_cnt == 4'd1) data_out <= st_sector_n[31:24];
+			   if(byte_cnt == 4'd2) data_out <= st_sector_n[23:16];
+			   if(byte_cnt == 4'd3) data_out <= st_sector_n[15: 8];
 			   if(byte_cnt == 4'd4) begin
-				  data_out <= rsector[ 7: 0];
+				  data_out <= st_sector_n[ 7: 0];
+				  // only a complete STATUS read (the MCU's request poll)
+				  // replaces the request the MCU translates; the short
+				  // busy polls don't
+				  st_drive  <= st_drive_n;
+				  st_sector <= st_sector_n;
 				  $display("sd_card.v: MCU status request");
 			   end  
 
@@ -373,9 +405,12 @@ always @(posedge clk) begin
                   core_sector[ 7: 0] <= data_in;
 				  $display("sd_card.v: Core request %0d/%0d sector %0d/%8x", rstart, wstart, {core_sector[31:8], data_in}, {core_sector[31:8], data_in});				  
 				  
-				  // distinguish between read and write
-				  if(rstart_any) core_request <= CORE_REQ_READ;	  
-				  if(wstart_any) core_request <= CORE_REQ_WRITE;
+				  // distinguish between read and write, only for the request
+				  // the MCU has translated
+				  if(drive == st_drive && rsector == st_sector) begin
+					 if(drive_rd) core_request <= CORE_REQ_READ;	  
+					 if(drive_wr) core_request <= CORE_REQ_WRITE;
+				  end
                end
 			end
 				 
@@ -441,6 +476,7 @@ always @(posedge clk) begin
                   mcu_sector[ 7: 0] <= data_in;
 				  $display("sd_card.v: MCU write request sector %0d/%8x", {mcu_sector[31:8], data_in}, {mcu_sector[31:8], data_in});
 				  mcu_request <= MCU_REQ_WRITE;				  
+				  mcu_wr_err <= 1'b0;
 				  mcu_tx_cnt <= 9'd0;
                end
 			   
@@ -526,7 +562,8 @@ sd_rw #(.CLK_DIV(CLK_DIV), .SIMULATE(SIMULATE)) sd_rw (
    .inbyte((core_request == CORE_WRITING)?inbyte:inbyte_int),
    .outen(louten),
    .outaddr(outaddr),
-   .outbyte(outbyte)
+   .outbyte(outbyte),
+   .wr_err(wr_err_int)
 );
 
 endmodule // sd_card

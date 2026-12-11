@@ -715,13 +715,39 @@ reg [7:0] sdc_wr = 8'h00;
 `ifndef DISABLE_ACSI
 // differentiate between floppy and acsi requests
 reg      is_acsi = 0;
+
+// A floppy request is only passed on if the drive had an image when the FDC
+// raised it. A request for an empty drive is never served, and as the
+// lowest drive's request is served first, it would hold back every ACSI
+// request behind it. A request that is pending when its image is ejected
+// stays visible, so the MCU can still serve it from that image before it
+// closes it, and a held back one is passed on once an image is inserted.
+reg [1:0] fdc_present = 2'b00;
+reg [1:0] fdc_req_ok = 2'b00;
+reg [1:0] fdc_req_D = 2'b00;
+wire [1:0] fdc_req = fdc_rd_req | fdc_wr_req;
+wire [1:0] fdc_req_new = fdc_req & ~fdc_req_D;
+always @(posedge clk32) begin : fdc_req_mask
+   integer i;
+   fdc_req_D <= fdc_req;
+   for(i=0;i<2;i=i+1) begin
+      if(sd_img_mounted[i]) fdc_present[i] <= sd_img_size != 64'd0;
+      if(fdc_req_new[i]) fdc_req_ok[i] <= fdc_present[i];
+      if(sd_img_mounted[i] && sd_img_size != 64'd0) fdc_req_ok[i] <= 1'b1;
+   end
+end
+// the decision for a new request takes effect right with it
+wire [1:0] fdc_ok = (fdc_req_new & fdc_present) | (~fdc_req_new & fdc_req_ok);
+wire [1:0] fdc_rd_req_p = fdc_rd_req & fdc_ok;
+wire [1:0] fdc_wr_req_p = fdc_wr_req & fdc_ok;
+
 always @(posedge clk32) begin
    // toggle between floppy and acsi data paths to the sd card
-   if(|{fdc_rd_req,fdc_wr_req})   is_acsi <= 1'b0;
-   if(|{acsi_rd_req,acsi_wr_req}) is_acsi <= 1'b1;
+   if(|{fdc_rd_req_p,fdc_wr_req_p}) is_acsi <= 1'b0;
+   if(|{acsi_rd_req,acsi_wr_req})   is_acsi <= 1'b1;
 
-   sdc_rd <= { 4'h0, acsi_rd_req, fdc_rd_req };
-   sdc_wr <= { 4'h0, acsi_wr_req, fdc_wr_req };   
+   sdc_rd <= { 4'h0, acsi_rd_req, fdc_rd_req_p };
+   sdc_wr <= { 4'h0, acsi_wr_req, fdc_wr_req_p };   
 end
 `else
 always @(posedge clk32) begin
