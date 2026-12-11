@@ -616,6 +616,7 @@ always @(posedge clk_32) begin
 	else if (rom_cnt != 4'hf) rom_cnt <= rom_cnt + 4'd1;
 end
 
+`ifndef DISABLE_ROM_READAHEAD
 // (only for the CPU: the Blitter's ROM reads aren't held until the word is there)
 assign rom_stream = cpu_16mhz && rom_stream_ok && cpu_has_bus;
 
@@ -702,10 +703,26 @@ wire rom_ready = !rom_n && (rs_hit ?
 	(rom_cnt != 4'd0 && (!rs_hit_cur || rs_k < rs_arrived)) :
 	(rom_cnt >= ROM16_WAIT - 4'd2 + rs_late));
 
+`else
+// DISABLE_ROM_READAHEAD (see top.sv): every 16 MHz ROM cycle is held for a
+// random read from the flash
+assign rom_stream      = 1'b0;
+assign rom_stream_hit  = 1'b0;
+assign rom_stream_buf  = 1'b0;
+assign rom_stream_word = 4'd0;
+
+// the CPU latches the data 2-3 clk32 cycles after it sees DTACK
+wire rom_ready = !rom_n && rom_cnt >= ROM16_WAIT - 4'd2;
+`endif
+
 reg  dtack16_d, dtack16, cpu_rw_d;
 always @(posedge clk_32) begin
 	cpu_rw_d  <= cpu_rw;
+`ifndef DISABLE_ROM_READAHEAD
 	dtack16_d <= !dtack_n && !cpu_as_n && cpu_rw == cpu_rw_d && mhz8_en2 && (rom_n || rom_ready);
+`else
+	dtack16_d <= !dtack_n && !cpu_as_n && cpu_rw == cpu_rw_d && (rom_n ? mhz8_en2 : rom_ready);
+`endif
 	if (cpu_as_n || cpu_rw != cpu_rw_d) dtack16 <= 1'b0;
 	else if (dtack16_d) dtack16 <= 1'b1;
 end

@@ -79,6 +79,9 @@ cache to cache matches the real machine to within 0.5%.
   boards don't read ahead (yet): there, at 16 MHz without the cache, ROM
   code is slightly slower than at 8 MHz. With the cache on, ROM code runs
   from the cache and this hardly matters.
+  The read ahead can be left out of a Tang Nano 20K build by uncommenting
+  `` `define DISABLE_ROM_READAHEAD`` in its top level (`top.sv`, `top_lcd.sv`
+  or `top_parport.sv`). ROM cycles then wait for a random read every time.
 * SCU interrupt masking is not implemented: all interrupts get through, as on
   the STE. TOS enables the same ones anyway.
 * There is no VME bus.
