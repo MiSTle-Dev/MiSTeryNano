@@ -12,6 +12,7 @@ add_file atarist/mfp_srff16.v
 add_file atarist/mfp_timer.v
 add_file atarist/stBlitter.sv
 add_file atarist/atarist.v
+add_file atarist/mste_cache.v
 add_file atarist/ste_joypad.v
 add_file atarist/cubase2_dongle.v
 add_file atarist/cubase3_dongle.v

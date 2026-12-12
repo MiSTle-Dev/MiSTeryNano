@@ -12,6 +12,10 @@
 
 `define GOWIN
 
+// Uncomment to leave the ROM read ahead out of the build (Mega STE at
+// 16 MHz: ROM code then runs with a wait for every word read from the flash)
+// `define DISABLE_ROM_READAHEAD
+
 module top(
   input			clk,
 

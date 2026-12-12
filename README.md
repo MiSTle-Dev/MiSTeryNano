@@ -23,7 +23,8 @@ The MiSTeryNano's current features are:
 
   * Atari ST/STE
     * Complete Atari ST/E chipset
-    * ST or STE configurable
+    * ST, STE or [Mega STE](MEGASTE.md) configurable
+    * Mega STE 16 MHz mode and 16 KB cache
     * Cycle exact 8 MHz 68000 CPU
     * 4MB RAM, optional 8MB STRAM
     * color and monochrome video via HDMI

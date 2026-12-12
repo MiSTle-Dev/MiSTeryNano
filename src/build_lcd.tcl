@@ -5,6 +5,7 @@ add_file misterynano.sv
 add_file atarist/acia.v
 add_file atarist/acsi.v
 add_file atarist/atarist.v
+add_file atarist/mste_cache.v
 add_file atarist/dma.v
 add_file atarist/io_fifo.v
 add_file atarist/mfp.v
