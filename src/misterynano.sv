@@ -143,6 +143,8 @@ assign screen = system_screen;
 wire rom_n;
 wire [23:1] rom_addr;
 wire [15:0] rom_dout;
+wire rom_stream, rom_stream_ok, rom_stream_hit, rom_stream_buf;
+wire [3:0] rom_stream_word;
 
 wire flash_ready;
 
@@ -159,6 +161,11 @@ flash flash (
     .address( { 3'b001, system_tos_slot, (system_chipset >= 2'd2)?1'b1:1'b0, rom_addr[17:1] } ),
     .cs( !rom_n ),
     .dout(rom_dout),
+    .stream_en(rom_stream),
+    .stream_ok(rom_stream_ok),
+    .stream_hit(rom_stream_hit),
+    .stream_buf(rom_stream_buf),
+    .stream_word(rom_stream_word),
 
     .mspi_cs(mspi_cs),
     .mspi_di(mspi_di),
@@ -603,10 +610,16 @@ atarist atarist (
     .rom_n(rom_n),
     .rom_addr(rom_addr),
     .rom_data_out(rom_dout),
+    .rom_stream(rom_stream),
+    .rom_stream_ok(rom_stream_ok),
+    .rom_stream_hit(rom_stream_hit),
+    .rom_stream_word(rom_stream_word),
+    .rom_stream_buf(rom_stream_buf),
 
     // external configurations
     .blitter_en(system_chipset >= 2'd1),    // MegaST (1) or STE (2)
-    .ste(system_chipset >= 2'd2),           // STE (2)
+    .ste(system_chipset >= 2'd2),           // STE (2) or Mega STE (3)
+    .mste(system_chipset == 2'd3),          // Mega STE (3)
     .enable_extra_ram(system_memory),       // enable extra ram
     .floppy_protected(system_floppy_wprot), // floppy write protection
     .cubase_en(system_cubase_en),           // enable cubase dongles

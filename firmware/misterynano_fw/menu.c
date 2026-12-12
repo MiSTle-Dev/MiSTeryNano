@@ -41,7 +41,7 @@ static const char main_form_atari_st[] =
 static const char system_form_atari_st[] =
   "System,0|2;"                         // return to form 0, entry 2
   // --------
-  "L,Chipset:,ST|Mega ST|STE,C;"        // selection stored in variable "C"
+  "L,Chipset:,ST|Mega ST|STE|Mega STE,C;"  // selection stored in variable "C"
   "L,Memory:,4MB|8MB,M;"                // ...
   "L,Video:,Color|Mono,V;"
   "L,Cartridge:,None|Cubase 2&3,Q;"     // Cubase dongle support

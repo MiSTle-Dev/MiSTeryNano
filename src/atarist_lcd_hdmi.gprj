@@ -9,6 +9,7 @@
         <File path="atarist/acia.v" type="file.verilog" enable="1"/>
         <File path="atarist/acsi.v" type="file.verilog" enable="1"/>
         <File path="atarist/atarist.v" type="file.verilog" enable="1"/>
+        <File path="atarist/mste_cache.v" type="file.verilog" enable="1"/>
         <File path="atarist/dma.v" type="file.verilog" enable="1"/>
         <File path="atarist/io_fifo.v" type="file.verilog" enable="1"/>
         <File path="atarist/mfp.v" type="file.verilog" enable="1"/>

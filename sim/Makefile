@@ -16,7 +16,7 @@ GSTMCU_DIR=../src/gstmcu/hdl
 GSTMCU_FILES=gstmcu.v clockgen.v mcucontrol.v hsyncgen.v hdegen.v vsyncgen.v vdegen.v vidcnt.v sndcnt.v latch.v register.v modules.v gstshifter.v shifter_video.v shifter_video_async.v
 
 ATARIST_DIR=../src/atarist
-ATARIST_FILES= mfp.v mfp_hbit16.v  mfp_srff16.v mfp_timer.v io_fifo.v acia.v stBlitter.sv ste_joypad.v dma.v acsi.v atarist.v cubase2_dongle.v cubase3_dongle.v
+ATARIST_FILES= mfp.v mfp_hbit16.v  mfp_srff16.v mfp_timer.v io_fifo.v acia.v stBlitter.sv ste_joypad.v dma.v acsi.v atarist.v mste_cache.v cubase2_dongle.v cubase3_dongle.v
 
 FDC_DIR=../src/fdc1772
 FDC_FILES= fdc1772.v floppy.v

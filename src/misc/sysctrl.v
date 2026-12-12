@@ -199,7 +199,7 @@ always @(posedge clk) begin
                 if(state == 4'd0) id <= data_in;
 
                 if(state == 4'd1) begin
-                    // Value "C": chipset ST(0), MegaST(1) or STE(2)
+                    // Value "C": chipset ST(0), MegaST(1), STE(2) or Mega STE(3)
                     if(id == "C") system_chipset <= data_in[1:0];
                     // Value "M": 4MB(0) or 8MB(1)
                     if(id == "M") system_memory <= data_in[0];

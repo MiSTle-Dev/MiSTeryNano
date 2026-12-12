@@ -80,6 +80,7 @@ module atarist (
 
     // enable STE and extra 8MB ram
     input wire		   ste,
+    input wire		   mste,         // Mega STE (requires ste)
     input wire		   enable_extra_ram,
     input wire		   blitter_en,
     input [1:0]		   floppy_protected, // floppy A/B write protect
@@ -99,6 +100,11 @@ module atarist (
 	output wire		   rom_n, 
 	output wire [23:1] rom_addr,
 	input wire [15:0]  rom_data_out,
+	output wire		   rom_stream,      // ask the flash controller to read ahead
+	input wire		   rom_stream_ok,   // the flash controller can read ahead
+	output wire		   rom_stream_hit,  // this ROM cycle reads word rom_stream_word
+	output wire [3:0]  rom_stream_word,  // of the stream in buffer rom_stream_buf
+	output wire		   rom_stream_buf,   // (or the buffer for a new stream)
 				
 	// export all LEDs
 	output wire [3:0]  leds
@@ -199,6 +205,22 @@ wire [15:0] blitter_data_out;
 
 wire [15:0] dma_data_out;
 
+// Mega STE SCU and cache/cpu control registers (defined below)
+wire        mste_dtack;
+wire        mste_oe;
+wire [15:0] mste_dout;
+wire        mste_16mhz, mste_cache;
+wire        cache_hit;
+wire        as16_wait;
+wire [15:0] cache_dout;
+// a CPU bus cycle that the GSTMCU doesn't see (yet): at 16 MHz, a cycle
+// waiting for the 8 MHz bus. That includes all cache hits: the cache
+// decides in the first clk32 cycle of AS, before a cycle can leave the
+// wait, and a hit never leaves it. (Not using cache_hit here keeps the tag
+// compare out of the GSTMCU's half-cycle paths.)
+wire        cpu_as_hidden = as16_wait;
+wire        gstmcu_as_n;    // as_n | cpu_as_hidden, see below
+
 assign rom_addr = mbus_a; // cpu_a;
    
 wire [7:0] snd_data_out;  
@@ -215,6 +237,8 @@ assign      cpu_din =
 // STE only       {12'hfff, button_n ? 4'hf : ste_buttons} &
 // STE only       {joyrh_n ? 8'hff : ste_joy_in[15:8], joyrl_n ? 8'hff : ste_joy_in[7:0]} &
               {12'hfff, (rtccs_n & rw) ? 4'hf : rtc_data_out} &
+              (mste_oe ? mste_dout : 16'hffff) &
+              (cache_hit ? cache_dout : 16'hffff) &
               {mcu_oe_h ? mcu_dout[15:8] : 8'hff, mcu_oe_l ? mcu_dout[7:0] : 8'hff};
 
 // Shifter signals
@@ -231,6 +255,7 @@ wire        as_n = blitter_has_bus ? blitter_as_n : cpu_as_n;
 wire        rw = blitter_has_bus ? blitter_rw_n : cpu_rw;
 wire        uds_n = blitter_has_bus ? blitter_ds_n : cpu_uds_n;
 wire        lds_n = blitter_has_bus ? blitter_ds_n : cpu_lds_n;
+wire        cpu_has_bus = !blitter_has_bus;
 wire [23:1] mbus_a = blitter_has_bus ? blitter_addr : cpu_a;
 // dout from the current bus master - TODO: merge with cpu_din after adding output enables to GSTMCU
 wire [15:0] mbus_dout = !rdat_n ? shifter_dout :
@@ -239,7 +264,7 @@ wire [15:0] mbus_dout = !rdat_n ? shifter_dout :
                         ~rdy_i ? dma_data_out :
                         cpu_dout;
 
-wire        dtack_n = mcu_dtack_n_adj & ~mfp_dtack & blitter_dtack_n;
+wire        dtack_n = mcu_dtack_n & ~mfp_dtack & blitter_dtack_n & ~mste_dtack;
 `else
 // combined bus signals
 wire        fc0 = cpu_fc0;
@@ -249,13 +274,14 @@ wire        as_n = cpu_as_n;
 wire        rw = cpu_rw;
 wire        uds_n = cpu_uds_n;
 wire        lds_n = cpu_lds_n;
+wire        cpu_has_bus = 1'b1;
 wire [23:1] mbus_a = cpu_a;
 wire [15:0] mbus_dout = !rdat_n ? shifter_dout :
                         !rom_n   ? rom_data_out :
                         ~rdy_i ? dma_data_out :
                         cpu_dout;
 
-wire        dtack_n = mcu_dtack_n_adj & ~mfp_dtack;
+wire        dtack_n = mcu_dtack_n & ~mfp_dtack & ~mste_dtack;
 
 // remove blitter from br/bg/bgack chains (keeping some of the blitter signal names)
 assign blitter_br_n = 1'b1;
@@ -266,6 +292,133 @@ assign blitter_data_out = 16'h0000;
 wire blitter_irq_n = 1'b1;
 
 `endif
+
+/* ------------------------------------------------------------------------------ */
+/* ------------------------- Mega STE SCU and cache control --------------------- */
+/* ------------------------------------------------------------------------------ */
+
+// The Mega STE answers in two places where the STE gives a bus error
+// (real machine bus error dumps, byte and word access):
+// - $FF8E00-$FF8E0F, the SCU (system control unit). An 8 bit device on the
+//   lower data lines: byte access works on odd addresses only, word access everywhere.
+// - $FF8E20-$FF8E23, the cache/processor control. $FF8E21 bit 0 = cache enable,
+//   bit 1 = 16 MHz. The cache can't be enabled at 8 MHz (it reads back as 0 then).
+// TOS 2.06 detects a Mega STE by reading $FF8E09 without a bus error.
+// - $FF8C80-$FF8C87, the SCC (Z85C30) for the second serial port and LAN. TOS
+//   2.06 sets it up at boot and crashes if it isn't there. Only its registers are
+//   modelled: no ports, the transmitter is always empty and nothing is received.
+// Not implemented: SCU interrupt masking, VME.
+
+wire mste_io  = mste && iodevice;
+wire scu_sel  = mste_io && mbus_a[15:4] == 12'h8e0 && !lds_n;
+wire mctl_sel = mste_io && mbus_a[15:2] == 14'h2388 && (!lds_n || !uds_n);
+wire scc_sel  = mste_io && mbus_a[15:3] == 13'h1190 && (!lds_n || !uds_n);
+
+reg [7:0] scu_sys_mask, scu_sys_int, scu_vme_int, scu_gpr1, scu_gpr2, scu_vme_mask;
+reg [7:0] mste_ctl;
+
+assign mste_dtack = scu_sel || mctl_sel || scc_sel;
+assign mste_oe    = (scu_sel || mctl_sel || scc_sel) && rw;
+assign mste_16mhz = mste && mste_ctl[1];
+assign mste_cache = mste && mste_ctl[0];
+
+reg [7:0] scu_dout;
+always @(*) begin
+	case(mbus_a[3:1])
+		3'd0: scu_dout = scu_sys_mask;  // $FF8E01 system interrupt mask
+		3'd1: scu_dout = 8'h00;         // $FF8E03 system interrupt state (not modelled)
+		3'd2: scu_dout = scu_sys_int;   // $FF8E05 system interrupter
+		3'd3: scu_dout = scu_vme_int;   // $FF8E07 VME interrupter
+		3'd4: scu_dout = scu_gpr1;      // $FF8E09 general purpose register 1
+		3'd5: scu_dout = scu_gpr2;      // $FF8E0B general purpose register 2
+		3'd6: scu_dout = scu_vme_mask;  // $FF8E0D VME interrupt mask
+		3'd7: scu_dout = 8'h00;         // $FF8E0F VME interrupt state (not modelled)
+	endcase
+end
+
+// SCC: $FF8C81 control A, $FF8C83 data A, $FF8C85 control B, $FF8C87 data B.
+// Control accesses go to the register selected by the previous write to
+// register 0, then the pointer returns to 0.
+reg  [3:0] scc_ptr;
+reg  [7:0] scc_wr2, scc_wr12[0:1], scc_wr13[0:1], scc_wr15[0:1];
+reg        scc_sel_d, scc_rw_l, scc_data_l, scc_ch_l, scc_lds_l;
+reg  [7:0] scc_din_l;
+wire       scc_ch = mbus_a[2];     // 0: channel A, 1: channel B
+reg  [7:0] scc_dout;
+always @(*) begin
+	scc_dout = 8'h00;
+	if (!mbus_a[1]) begin
+		case (scc_ptr)
+			4'd0, 4'd4:   scc_dout = 8'h04;                // RR0: transmit buffer empty
+			4'd1, 4'd5:   scc_dout = 8'h01;                // RR1: all sent
+			4'd2, 4'd6:   scc_dout = scc_wr2;              // RR2: interrupt vector
+			4'd12:        scc_dout = scc_wr12[scc_ch];     // RR12/13: baud rate
+			4'd9, 4'd13:  scc_dout = scc_wr13[scc_ch];
+			4'd11, 4'd15: scc_dout = scc_wr15[scc_ch];     // RR15: interrupt enables
+			default:      scc_dout = 8'h00;
+		endcase
+	end
+end
+
+always @(posedge clk_32) begin
+	scc_sel_d <= scc_sel;
+	if (scc_sel) begin
+		scc_rw_l   <= rw;
+		scc_data_l <= mbus_a[1];
+		scc_ch_l   <= mbus_a[2];
+		scc_lds_l  <= !lds_n;
+		scc_din_l  <= mbus_dout[7:0];
+	end
+	if (peripheral_reset) begin
+		scc_ptr <= 4'd0;
+	end else if (scc_sel_d && !scc_sel && !scc_data_l) begin
+		// end of a control register access
+		if (scc_rw_l || !scc_lds_l)
+			scc_ptr <= 4'd0;
+		else if (scc_ptr == 4'd0)
+			scc_ptr <= { scc_din_l[5:3] == 3'b001, scc_din_l[2:0] };
+		else begin
+			scc_ptr <= 4'd0;
+			case (scc_ptr)
+				4'd2:  scc_wr2 <= scc_din_l;
+				4'd12: scc_wr12[scc_ch_l] <= scc_din_l;
+				4'd13: scc_wr13[scc_ch_l] <= scc_din_l;
+				4'd15: scc_wr15[scc_ch_l] <= scc_din_l;
+				default: ;
+			endcase
+		end
+	end
+end
+
+assign mste_dout = scc_sel ? { 8'hff, scc_dout } :
+                   scu_sel ? { 8'hff, scu_dout } :
+                   (mbus_a[1] == 1'b0) ? { 8'hff, mste_ctl } : 16'hffff;
+
+always @(posedge clk_32) begin
+	if (!porb) scu_gpr2 <= 8'h00;          // only cleared at power up
+	if (peripheral_reset) begin
+		scu_sys_mask <= 8'h00;
+		scu_sys_int  <= 8'h00;
+		scu_vme_int  <= 8'h00;
+		scu_vme_mask <= 8'h00;
+		scu_gpr1     <= 8'h01;              // as in Hatari: "TOS v2/v3 crash unless gpr1 is 1"
+		mste_ctl     <= 8'h00;              // 8 MHz, no cache
+	end else if (!rw) begin
+		if (scu_sel) begin
+			case(mbus_a[3:1])
+				3'd0: scu_sys_mask <= mbus_dout[7:0];
+				3'd2: scu_sys_int  <= mbus_dout[7:0];
+				3'd3: scu_vme_int  <= mbus_dout[7:0];
+				3'd4: scu_gpr1     <= mbus_dout[7:0];
+				3'd5: scu_gpr2     <= mbus_dout[7:0];
+				3'd6: scu_vme_mask <= mbus_dout[7:0];
+				default: ;
+			endcase
+		end
+		if (mctl_sel && mbus_a[1] == 1'b0 && !lds_n)
+			mste_ctl <= { mbus_dout[7:1], mbus_dout[0] & mbus_dout[1] };
+	end
+end
 
 /* ------------------------------------------------------------------------------ */
 /* ------------------------------ GSTMCU + Shifter ------------------------------ */
@@ -295,7 +448,7 @@ gstmcu gstmcu (
 	.FC0        ( fc0 ),
 	.FC1        ( fc1 ),
 	.FC2        ( fc2 ),
-	.AS_N       ( as_n ),
+	.AS_N       ( gstmcu_as_n ),
 	.RW         ( rw ),
 	.UDS_N      ( uds_n ),
 	.LDS_N      ( lds_n ),
@@ -316,7 +469,9 @@ gstmcu gstmcu (
 	.MHZ4_EN    ( mhz4_en ),
 	.RDY_N_I    ( rdy_o ),
 	.RDY_N_O    ( rdy_i ),
-	.BG_N       ( mcu_bg_n ),
+	// DMA may only take the bus between CPU cycles that the GSTMCU can see
+	// (a bus master has to wait for AS to go high after BG)
+	.BG_N       ( mcu_bg_n | cpu_as_hidden ),
 	.BR_N_I     ( blitter_br_n ),
 	.BR_N_O     ( mcu_br_n ),
 	.BGACK_N_I  ( 1'b1 ),
@@ -423,45 +578,209 @@ gstshifter gstshifter (
 /* ------------------------------------ CPU ------------------------------------- */
 /* ------------------------------------------------------------------------------ */
 
-/* --- experimental 16Mhz turbo mode --- */
-   
-wire cpu_16mhz_enable = 1'b0;  
-   
-wire		clk16_en = ~clk16;
-wire		phi1 = cpu_16mhz_enable? clk16_en:mhz8_en1;   
-wire		phi2 = cpu_16mhz_enable?~clk16_en:mhz8_en2;  
+/* --- Mega STE 16 MHz mode --- */
 
-// In 16mhz the dtack for ram and rom needs to be delayed, so the cycle
-// would not get too short as our ram and rom aren't very fast.
-// Especially the serial SPI rom already runs close to the limits.
-reg		  as_n_D;
-reg	[3:0] as_n_cnt;   
-
-// run a counter from the begin of as_n   
+// The CPU runs from the 16 MHz clock when $FF8E21 bit 1 is set. Everything
+// else (GSTMCU, Shifter, DMA, Blitter, MFP ...) stays at 8 MHz.
+//
+// The 16 MHz phi2 is placed on the clk32 cycles of the 8 MHz phi2 (mhz8_en2),
+// so the speed can be switched right after an mhz8_en2 without breaking the
+// phi1/phi2 alternation. The switch is only done between bus cycles.
+reg  cpu_16mhz = 1'b0;
 always @(posedge clk_32) begin
-   as_n_D <= cpu_as_n;
-   if(!cpu_as_n) begin
-	  if(as_n_D)
-		as_n_cnt <= 4'd0;
-	  else begin
-		 // make sure counter does not run while RAM is accessed and ram is in refresh
-		 // or being used for video
-		 if(as_n_cnt != 4'd15 && !(cpu_a[23:22] == 2'b00 && (ram_ref || !dcyc_n)))
-		   as_n_cnt <= as_n_cnt + 4'd1;
-	  end
-   end else
-	 as_n_cnt <= 4'd0;
+	if (reset) cpu_16mhz <= 1'b0;
+	else if (mhz8_en2 && cpu_as_n) cpu_16mhz <= mste_16mhz;
 end
 
-wire rom = !cpu_as_n && (cpu_a[23:18] == 6'b111111);
-wire ram = !cpu_as_n && (cpu_a[23:22] == 2'b00);   
-	 
-wire mcu_dtack_n_adj = 
-	 !cpu_16mhz_enable ? mcu_dtack_n:      // normal dtack in non-turbo mode
-//	 (rom && as_n_cnt<6)?1'b1:  // suppress dtack at begin of rom cycle
-//	 (ram && as_n_cnt<6)?1'b1:  // suppress dtack at begin of ram cycle
-	 (as_n_cnt<7)?1'b1:  // suppress dtack at begin of cycle
-	 mcu_dtack_n;
+wire		phi1 = cpu_16mhz ?  clk16 : mhz8_en1;
+wire		phi2 = cpu_16mhz ? ~clk16 : mhz8_en2;
+
+// Accesses handled by the 8 MHz bus (GSTMCU, MFP, ...): the 8 MHz CPU samples
+// DTACK on an mhz8_en2 cycle E and latches the data one 8 MHz clock later (E+4).
+// The 16 MHz CPU latches one 16 MHz clock after sampling DTACK, so it gets DTACK
+// two clk32 cycles later: it samples on E+2 and latches on E+4 like the 8 MHz CPU.
+// Its bus cycles thus end exactly where the 8 MHz bus cycle would have ended.
+// (the read and write halves of a read-modify-write cycle (TAS) are separate)
+//
+// The GSTMCU acknowledges ROM cycles at once, so at 16 MHz ROM cycles end
+// like all other bus cycles. The ROM here is a SPI flash that needs about
+// 300ns for a random read, so a ROM cycle is held until the data is there.
+// To hide most of that, the flash controller reads ahead at 16 MHz: after a
+// random read it streams the next STREAM_WORDS words, one every 8 flash clocks
+// (2.56 clk32). Which words the stream holds is decided here, and since the
+// timing is fixed it's known here when a word has arrived (see flash_dspi.v).
+localparam ROM16_WAIT = 4'd10;   // clk32 cycles from ROM select to data
+reg  [3:0] rom_cnt;
+always @(posedge clk_32) begin
+	if (rom_n) rom_cnt <= 4'd0;
+	else if (rom_cnt != 4'hf) rom_cnt <= rom_cnt + 4'd1;
+end
+
+`ifndef DISABLE_ROM_READAHEAD
+// (only for the CPU: the Blitter's ROM reads aren't held until the word is there)
+assign rom_stream = cpu_16mhz && rom_stream_ok && cpu_has_bus;
+
+localparam STREAM_WORDS = 4'd15;  // words streamed after a random read, as in flash_dspi.v
+
+// The flash controller has two stream buffers, so code and data read from ROM
+// in turn each keep their stream. A new stream goes into the buffer that was
+// used less recently. Only the newest stream (in buffer rs_cur) may still be
+// running, its words arrive at fixed times after its random read. A stream
+// that a new one ended early keeps the words that had arrived (rs_avail).
+reg  [17:1] rs_base[0:1];  // address of the random read a stream started with
+reg  [1:0]  rs_valid = 2'b00;
+reg  [4:0]  rs_avail[0:1]; // words of an ended stream that can be read
+reg         rs_cur = 1'b0; // buffer of the newest stream
+reg         rs_mru = 1'b0; // buffer used last
+reg  [5:0]  rs_cnt = 6'd63; // clk32 cycles since the newest stream's read (like rom_cnt)
+reg         rs_late = 1'b0; // that read had to end a stream first (2 flash clocks)
+reg         rs_hit = 1'b0;  // the current ROM cycle reads word rs_k of a stream
+reg         rs_hit_cur;    // of the newest stream
+reg  [3:0]  rs_k;
+reg         rs_rom_n;
+reg         rs_new = 1'b0; // a new stream starts with this ROM cycle
+reg  [17:1] rs_next;
+reg  [4:0]  rs_cur_avail;
+
+// Words of the newest stream that have arrived: word 0 is there at rs_cnt ==
+// ROM16_WAIT-2 (+1 if late), word k 8*k flash clocks later. That's 2.56*k
+// clk32 with the HDMI build's clocks, and 2.59*k with the LCD build's 32.4 MHz.
+// Counting 8/3 clk32 per word covers both: word k is there once
+// rs_cnt - t0 >= 8*k/3, i.e. k <= (rs_cnt - t0) * 3/8.
+wire [6:0]  rs_x = { 1'b0, rs_cnt } - (ROM16_WAIT - 7'd2 + rs_late);
+wire [7:0]  rs_x3 = rs_x[5:0] * 2'd3;
+wire [4:0]  rs_arrived = rs_x[6] ? 5'd0 :
+                         rs_x3[7:3] >= STREAM_WORDS ? STREAM_WORDS + 5'd1 :
+                         rs_x3[7:3] + 5'd1;
+
+// The flash controller takes these at some point during the ROM cycle, so the
+// streams only change between ROM cycles. The address is stable well before
+// rom_n goes low.
+wire [17:0] rs_diff0 = { 1'b0, rom_addr[17:1] } - { 1'b0, rs_base[0] };
+wire [17:0] rs_diff1 = { 1'b0, rom_addr[17:1] } - { 1'b0, rs_base[1] };
+wire rs_in0 = rs_valid[0] && rs_diff0 <= STREAM_WORDS && (rs_cur == 1'b0 || rs_diff0[3:0] < rs_avail[0]);
+wire rs_in1 = rs_valid[1] && rs_diff1 <= STREAM_WORDS && (rs_cur == 1'b1 || rs_diff1[3:0] < rs_avail[1]);
+assign rom_stream_hit  = rom_stream && (rs_in0 || rs_in1);
+assign rom_stream_buf  = rom_stream_hit ? !rs_in0 : !rs_mru;
+assign rom_stream_word = rs_in0 ? rs_diff0[3:0] : rs_diff1[3:0];
+
+always @(posedge clk_32) begin
+	rs_rom_n <= rom_n;
+	if (rs_cnt != 6'd63) rs_cnt <= rs_cnt + 6'd1;
+
+	if (!rom_n && rs_rom_n) begin
+		rs_hit <= rom_stream_hit;
+		rs_hit_cur <= rom_stream_buf == rs_cur;
+		rs_k <= rom_stream_word;
+		if (rom_stream_hit) rs_mru <= rom_stream_buf;
+		if (rom_stream && !rom_stream_hit) begin
+			rs_next <= rom_addr[17:1];
+			rs_new <= 1'b1;
+			rs_cnt <= 6'd1;
+			// the newest stream ran for 32+8*STREAM_WORDS flash clocks (48 clk32,
+			// 3 more for the request to reach the controller)
+			rs_late <= rs_cnt < 6'd51;
+			// if it's still running it ends now with the words that are there
+			rs_cur_avail <= rs_arrived;
+		end
+	end
+	if (rom_n && rs_new) begin
+		rs_avail[rs_cur] <= rs_cur_avail;
+		rs_cur <= !rs_mru;
+		rs_mru <= !rs_mru;
+		rs_base[!rs_mru] <= rs_next;
+		rs_valid[!rs_mru] <= 1'b1;
+		rs_new <= 1'b0;
+	end
+	if (!rom_stream) begin
+		rs_valid <= 2'b00;
+		rs_new <= 1'b0;
+	end
+end
+
+// the CPU latches the data 2 clk32 cycles after it sees DTACK
+wire rom_ready = !rom_n && (rs_hit ?
+	(rom_cnt != 4'd0 && (!rs_hit_cur || rs_k < rs_arrived)) :
+	(rom_cnt >= ROM16_WAIT - 4'd2 + rs_late));
+
+`else
+// DISABLE_ROM_READAHEAD (see top.sv): every 16 MHz ROM cycle is held for a
+// random read from the flash
+assign rom_stream      = 1'b0;
+assign rom_stream_hit  = 1'b0;
+assign rom_stream_buf  = 1'b0;
+assign rom_stream_word = 4'd0;
+
+// the CPU latches the data 2-3 clk32 cycles after it sees DTACK
+wire rom_ready = !rom_n && rom_cnt >= ROM16_WAIT - 4'd2;
+`endif
+
+reg  dtack16_d, dtack16, cpu_rw_d;
+always @(posedge clk_32) begin
+	cpu_rw_d  <= cpu_rw;
+`ifndef DISABLE_ROM_READAHEAD
+	dtack16_d <= !dtack_n && !cpu_as_n && cpu_rw == cpu_rw_d && mhz8_en2 && (rom_n || rom_ready);
+`else
+	dtack16_d <= !dtack_n && !cpu_as_n && cpu_rw == cpu_rw_d && (rom_n ? mhz8_en2 : rom_ready);
+`endif
+	if (cpu_as_n || cpu_rw != cpu_rw_d) dtack16 <= 1'b0;
+	else if (dtack16_d) dtack16 <= 1'b1;
+end
+
+wire cpu_dtack_n = cpu_16mhz ? !(dtack16 || cache_hit) : dtack_n;
+
+// At 16 MHz the CPU's AS reaches the 8 MHz bus (GSTMCU) through a synchronizer,
+// so a bus cycle that starts late in an 8 MHz bus slot has to wait for the next one.
+// It is released at once at the end of the cycle. With AS taken over on mhz8_en1
+// a loop that only waits for the bus runs exactly as fast as at 8 MHz, and
+// CoreMark gets the same 16 MHz/8 MHz ratio as on a real Mega STE.
+// (a TAS whose read half hits the cache synchronizes its write half)
+reg  as16_sync_n;
+always @(posedge clk_32) begin
+	if (cpu_as_n || cache_hit) as16_sync_n <= 1'b1;
+	else if (mhz8_en1) as16_sync_n <= 1'b0;
+end
+assign as16_wait = cpu_16mhz && !cpu_as_n && as16_sync_n;
+
+// The AS that the GSTMCU sees is as_n | cpu_as_hidden, written so that it doesn't
+// glitch: cpu_as_hidden contains !cpu_as_n, so when the CPU's AS falls, as_n
+// falls and cpu_as_hidden rises at the same time and the OR could pulse low. The
+// GSTMCU decodes AS combinationally (e.g. the ROM select for the flash), so such
+// a pulse could start a ROM read for a cycle that's then a cache hit, and the
+// next real ROM read would find the flash busy. Since x | (!x & y) == x | y and
+// cpu_as_n is high while the Blitter has the bus, this is the same without the
+// hazard: only one input changes at a time.
+assign gstmcu_as_n = as_n | (cpu_has_bus && cpu_16mhz && as16_sync_n);
+
+// fx68k samples DTACK on a phi2 and takes the read data on the next phi2,
+// where a write cycle ends as well. cpu_latch16 marks that phi2: the cache
+// stores what is on the bus then. (In a read-modify-write cycle (TAS) AS stays
+// low after the read and dtack16_seen stays set, but the data strobes go high:
+// the phi2s until the write starts must not store anything.)
+reg  dtack16_seen;
+always @(posedge clk_32) begin
+	if (cpu_as_n || cpu_rw != cpu_rw_d) dtack16_seen <= 1'b0;
+	else if (phi2) dtack16_seen <= dtack16;
+end
+wire cpu_latch16 = cpu_16mhz && phi2 && dtack16_seen && !cpu_as_n && (!cpu_uds_n || !cpu_lds_n);
+
+// Mega STE cache: only works at 16 MHz. A hit is a zero wait state cycle.
+mste_cache cache (
+	.clk       ( clk_32 ),
+	.enable    ( cpu_16mhz && mste_cache ),
+	.flush     ( reset || peripheral_reset || !blitter_bgack_n || !berr_n ),  // BGACK of DMA or Blitter
+	.addr      ( cpu_a ),
+	.as_n      ( cpu_as_n ),
+	.rw        ( cpu_rw ),
+	.uds_n     ( cpu_uds_n ),
+	.lds_n     ( cpu_lds_n ),
+	.supervisor( cpu_fc2 ),
+	.din       ( cpu_dout ),
+	.bus_din   ( cpu_din ),
+	.bus_latch ( cpu_latch16 ),
+	.hit       ( cache_hit ),
+	.dout      ( cache_dout )
+);
 
 fx68k fx68k (
 	.clk        ( clk_32     ),
@@ -482,7 +801,7 @@ fx68k fx68k (
 	.BGn        ( blitter_bg_n  ),
 	.oRESETn    ( cpu_reset_n_o ),
 	.oHALTEDn   (),
-	.DTACKn     ( dtack_n    ),
+	.DTACKn     ( cpu_dtack_n ),
 	.VPAn       ( vpa_n      ),
 	.BERRn      ( berr_n     ),
 	.HALTn      ( 1'b1       ),
@@ -741,8 +1060,8 @@ assign Clks.aRESETn = !peripheral_reset;
 assign Clks.sReset = !porb | peripheral_reset;
 assign Clks.pwrUp = !porb;
 
-assign Clks.enPhi1 = cpu_16mhz_enable? clk16_en:mhz8_en1;
-assign Clks.enPhi2 = cpu_16mhz_enable?~clk16_en:mhz8_en2;
+assign Clks.enPhi1 = mhz8_en1;   // the blitter always runs at 8 MHz
+assign Clks.enPhi2 = mhz8_en2;
 assign Clks.anyPhi = Clks.enPhi2 | Clks.enPhi1;
 
 assign { Clks.extReset, Clks.phi1, Clks.phi2} = 3'b000;
@@ -759,8 +1078,8 @@ stBlitter stBlitter(
     .aRESETn    (!peripheral_reset),
     .pwrUp      (!porb),
 
-    .enPhi1     (cpu_16mhz_enable? clk16_en:mhz8_en1),
-    .enPhi2     (cpu_16mhz_enable?~clk16_en:mhz8_en2),
+    .enPhi1     (mhz8_en1),     // the blitter always runs at 8 MHz
+    .enPhi2     (mhz8_en2),
 `endif    
 	.ASn      ( as_n | ~blitter_en ),
 	.RWn      ( cpu_rw ),

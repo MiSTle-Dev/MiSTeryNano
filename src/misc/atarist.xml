@@ -55,6 +55,7 @@
 	<listentry label="ST" value="0"/>
 	<listentry label="Mega ST" value="1"/>
 	<listentry label="STE" value="2"/>
+	<listentry label="Mega STE" value="3"/>
       </list>
       <list label="Memory:" id="M" default="0" action="cold_reset">
 	<listentry label="4MB" value="0"/>
