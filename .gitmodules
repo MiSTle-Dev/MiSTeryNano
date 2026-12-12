@@ -1,3 +1,0 @@
-[submodule "bl616/misterynano_fw/u8g2"]
-	path = firmware/misterynano_fw/u8g2
-	url = https://github.com/olikraus/u8g2
