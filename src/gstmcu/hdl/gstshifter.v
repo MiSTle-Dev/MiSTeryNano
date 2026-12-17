@@ -50,7 +50,11 @@ module gstshifter (
 	input  SLOAD_N,
 	output SREQ,
 	output reg [7:0] audio_left,
-	output reg [7:0] audio_right
+	output reg [7:0] audio_right,
+	// MICROWIRE (to LMC1992)
+	output reg MW_CLK,   // data is valid on rising edge
+	output reg MW_DATA,
+	output reg MW_EN_N   // low during transfer
 );
 
 // ---------------------------------------------------------------------------
@@ -342,6 +346,17 @@ reg mw_data;
 reg mw_done;
 
 reg mw_data_write, mw_mask_write;
+
+// MicroWire bus signals. Each bit is sent for 8 cycles at 8MHz. A clock pulse
+// is generated in the second half of the bit time when the corresponding mask
+// bit is set. The enable signal is active for the entire 16 bit transfer
+// and only on the STE, as the ST has no LMC1992. The outputs are registered
+// to keep them glitch free.
+always @(posedge clk32) begin
+	MW_DATA <= mw_data;
+	MW_CLK  <= mw_clk && !mw_cnt[2] && (mw_cnt != 0);
+	MW_EN_N <= !ste || (mw_cnt == 0);
+end
 
 // ----------- micro wire interface -----------
 always @(posedge clk32) begin

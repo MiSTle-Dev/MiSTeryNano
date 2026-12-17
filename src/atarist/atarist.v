@@ -245,6 +245,7 @@ assign      cpu_din =
 wire        cmpcs_n, latch, rdat_n, wdat_n, dcyc_n, sreq, sload_n, mono;
 wire [15:0] shifter_dout;
 wire [ 7:0] dma_snd_l, dma_snd_r;
+wire        mw_clk, mw_data, mw_en_n;   // MicroWire from shifter to LMC1992
 
 `ifndef DISABLE_BLITTER
 // combined bus signals
@@ -571,7 +572,12 @@ gstshifter gstshifter (
 	.SLOAD_N    ( sload_n ),
 	.SREQ       ( sreq ),
 	.audio_left ( dma_snd_l ),
-	.audio_right( dma_snd_r )
+	.audio_right( dma_snd_r ),
+
+	// MICROWIRE
+	.MW_CLK     ( mw_clk  ),
+	.MW_DATA    ( mw_data ),
+	.MW_EN_N    ( mw_en_n )
 );
 
 /* ------------------------------------------------------------------------------ */
@@ -1019,22 +1025,45 @@ jt49_bus jt49_bus (
   
 // audio output processing
 
-// YM and STE audio channels are expanded to 14 bits and added resulting in 15 bits
-// for the sigmadelta dac taken from the minimig
-
-// This should later be handled by the lmc1992
-
 wire [9:0] ym_audio_out_l_signed = ym_audio_out_l - 10'h200;
 wire [9:0] ym_audio_out_r_signed = ym_audio_out_r - 10'h200;
 wire [7:0] ste_audio_out_l_signed = dma_snd_l - 8'h80;
 wire [7:0] ste_audio_out_r_signed = dma_snd_r - 8'h80;
 
-assign audio_mix_l =
+// STE: YM and DMA audio are mixed and processed by the LMC1992 which is
+// controlled by the CPU via the MicroWire interface of the shifter. The
+// LMC1992 output has both sources at half scale, so the upper 15 bits
+// match the levels of the plain ST mixing below.
+wire [15:0] lmc_audio_l, lmc_audio_r;
+
+lmc1992 lmc1992 (
+	.clk     ( clk_32 ),
+	.reset   ( peripheral_reset ),
+
+	.mw_clk  ( mw_clk  ),
+	.mw_data ( mw_data ),
+	.mw_en_n ( mw_en_n ),
+
+	.dma_l   ( { ste_audio_out_l_signed, ste_audio_out_l_signed } ),
+	.dma_r   ( { ste_audio_out_r_signed, ste_audio_out_r_signed } ),
+	.ym_l    ( { ym_audio_out_l_signed, ym_audio_out_l_signed[9:4] } ),
+	.ym_r    ( { ym_audio_out_r_signed, ym_audio_out_r_signed[9:4] } ),
+
+	.audio_l ( lmc_audio_l ),
+	.audio_r ( lmc_audio_r )
+);
+
+// ST: there's no LMC1992. YM and STE audio channels are expanded to 14 bits
+// and added resulting in 15 bits for the sigmadelta dac taken from the minimig
+wire [14:0] st_audio_l =
         { ym_audio_out_l_signed[9], ym_audio_out_l_signed, ym_audio_out_l_signed[9:6]} +
         { ste_audio_out_l_signed[7], ste_audio_out_l_signed, ste_audio_out_l_signed[7:2] };
-assign audio_mix_r =
+wire [14:0] st_audio_r =
         { ym_audio_out_r_signed[9], ym_audio_out_r_signed, ym_audio_out_r_signed[9:6]} +
         { ste_audio_out_r_signed[7], ste_audio_out_r_signed, ste_audio_out_r_signed[7:2] };
+
+assign audio_mix_l = ste ? lmc_audio_l[15:1] : st_audio_l;
+assign audio_mix_r = ste ? lmc_audio_r[15:1] : st_audio_r;
 
 /* ------------------------------------------------------------------------------ */
 /* ---------------------------------- Blitter ----------------------------------- */

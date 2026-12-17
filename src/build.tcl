@@ -67,6 +67,7 @@ add_file jt49/jt49_eg.v
 add_file jt49/jt49_exp.v
 add_file jt49/jt49_noise.v
 add_file misc/hid.v
+add_file misc/lmc1992.v
 add_file misc/mcu_spi.v
 add_file misc/osd_u8g2.v
 add_file misc/scandoubler.v
@@ -103,5 +104,7 @@ set_option -use_sspi_as_gpio 1
 set_option -bit_compress 1
 # according to claude, this works, but it desn't
 #set_option -define GOWIN
+set_option -place_option 2
+set_option -route_option 1
 
 run all
