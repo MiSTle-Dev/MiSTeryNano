@@ -22,9 +22,9 @@ parameter BIT_SEND_LOW   	= 3;
 parameter INIT_DATA = 24'b1111; // initial pattern
 
 reg [ 1:0] state       = 0; // synthesis preserve  - main state machine control
-reg [ 8:0] bit_send    = 0; // number of bits sent - increase for larger led strips/matrix
+reg [ 4:0] bit_send    = 0; // number of bits sent (0..24)
 reg [ 8:0] data_send   = 0; // number of data sent - increase for larger led strips/matrix
-reg [31:0] clk_count   = 0; // delay control
+reg [21:0] clk_count   = 0; // delay control, DELAY_RESET (3.2M) fits in 22 bits
 reg [23:0] WS2812_data = 0; // WS2812 color data
 
 always@(posedge clk)
@@ -87,7 +87,7 @@ always@(posedge clk)
 				else begin
 					clk_count <= 0;
 
-					bit_send <= bit_send + 9'd1;
+					bit_send <= bit_send + 5'd1;
 					state    <= DATA_SEND;
 				end
 			else 
@@ -96,7 +96,7 @@ always@(posedge clk)
 				else begin
 					clk_count <= 0;
 					
-					bit_send <= bit_send + 9'd1;
+					bit_send <= bit_send + 5'd1;
 					state    <= DATA_SEND;
 				end
 		end

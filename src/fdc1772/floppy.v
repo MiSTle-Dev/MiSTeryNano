@@ -83,7 +83,7 @@ localparam BPTDD = RATEDD*60/(8*RPM);
 localparam BPTHD = RATEHD*60/(8*RPM);
 localparam BPTED = RATEED*60/(8*RPM);
 
-wire [31:0] DISK_RATE = fm ? RATESD : ed ? RATEED : hd ? RATEHD : RATEDD;
+wire [20:0] DISK_RATE = fm ? RATESD : ed ? RATEED : hd ? RATEHD : RATEDD;
 wire [31:0] DISK_BPT  = fm ? BPTSD : ed ? BPTED : hd ? BPTHD : BPTDD;
 
 // report disk ready if it spins at full speed
@@ -269,13 +269,13 @@ end
 // full speed
 localparam SPIN_UP_CLKS = CLK_EN*SPINUP;
 localparam SPIN_DOWN_CLKS = CLK_EN*SPINDOWN;
-reg [31:0] spin_up_counter;
+reg [23:0] spin_up_counter;  // max ~5M, 24 bits are plenty
 
 // internal motor on signal that is only true if the drive is selected
 wire motor_on_sel = motor_on && select;
    
 // data rate determines rotation speed
-reg [31:0] rate /* verilator public */ = 0;
+reg [20:0] rate /* verilator public */ = 0;  // max 1M (ED rate)
 reg motor_onD;
 
 always @(posedge clk) begin
@@ -283,7 +283,7 @@ always @(posedge clk) begin
 
 	// reset spin_up counter whenever motor state changes
 	if(motor_onD != motor_on_sel)
-		spin_up_counter <= 32'd0;
+		spin_up_counter <= 24'd0;
 	else if(clk8m_en) begin
 		spin_up_counter <= spin_up_counter + DISK_RATE;
       
@@ -291,7 +291,7 @@ always @(posedge clk) begin
 			// spinning up
 			if(spin_up_counter > SPIN_UP_CLKS) begin
 				if(rate < DISK_RATE)
-				  rate <= rate + 32'd1;
+				  rate <= rate + 21'd1;
 			   
 				spin_up_counter <= spin_up_counter - (SPIN_UP_CLKS - DISK_RATE);
 			end
@@ -299,7 +299,7 @@ always @(posedge clk) begin
 			// spinning down
 			if(spin_up_counter > SPIN_DOWN_CLKS) begin
 				if(rate > 0)
-				  rate <= rate - 32'd1;
+				  rate <= rate - 21'd1;
 				spin_up_counter <= spin_up_counter - (SPIN_DOWN_CLKS - DISK_RATE);
 			end
 		end // else: !if(motor_on)
@@ -311,7 +311,7 @@ end
 // valid data can be read until the disk has reached it's full speed.
 reg data_clk;
 reg data_clk_en;
-reg [31:0] clk_cnt;
+reg [23:0] clk_cnt;  // max CLK_EN*1000/2 = 4M
 always @(posedge clk) begin
 	data_clk_en <= 0;
 	if(clk8m_en) begin
