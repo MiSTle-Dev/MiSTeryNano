@@ -9,8 +9,9 @@
 module sd_rw # (
     parameter [2:0] CLK_DIV = 3'd2,
     parameter       SIMULATE = 0,
-    // write busy timeout in SD clocks (~1 s; adjust to the real sdclk). Spec: 250 ms, Linux uses 3 s
-    parameter [25:0] WBUSY_TMO = 26'd12500000,
+    // write busy timeout is 2**WBUSY_TMO_BIT SD clocks (a single bit test is much
+    // cheaper than a 24 bit compare): 2**23 = ~0.67 s at 12.5 MHz. Spec: 250 ms, Linux uses 3 s
+    parameter integer WBUSY_TMO_BIT = 23,
     // after a failed write the card state is unknown -> re-initialise it
     parameter       REINIT_ON_WERR = 1,
     // R1 status bits of CMD24 that abort the write (OUT_OF_RANGE, ADDRESS_ERROR, WP_VIOLATION,
@@ -134,7 +135,7 @@ localparam [3:0] RWAIT    = 4'd0,
 
 reg [3:0] sddat_stat = RWAIT;
 
-// Largest timeout is WBUSY_TMO SD clock edges (26 bits).
+// Largest timeout is 2**WBUSY_TMO_BIT SD clock edges (must be < 24).
 reg [23:0] ridx   = 0;
 reg [15:0] data_crc[4];     // crc's calculated from data
 reg [15:0] read_crc[4];     // crc's received from card
@@ -334,7 +335,7 @@ always @ (posedge clk or negedge rstn)
 		    // received a write command
 		    if(sdcmd_stat == WRITING) begin
 		        // data is written on the falling sd clock
-		        if(ena_n && ridx < 8)
+		        if(ena_n && !ridx[3])
 		           ridx <= ridx + 1;   // Nwr: pause after the response (spec: >= 2 SD clocks)
 		        else if(ena_n) begin
                            sddat_stat <= WDATA;
@@ -357,9 +358,9 @@ always @ (posedge clk or negedge rstn)
                        end else begin
 			  // according to SD datasheet, 1ms is
 			  // enough to wait for DAT result, here, we
-			  // set timeout to 1000000 clock cycles =
-			  // 80ms (when SDCLK=12.5MHz)
-                          if(ridx > 1000000) sddat_stat <= RTIMEOUT;
+			  // set timeout to 2**20 clock cycles =
+			  // 84ms (when SDCLK=12.5MHz)
+                          if(ridx[20]) sddat_stat <= RTIMEOUT;
                           ridx   <= ridx + 1;
 		       end
                     end
@@ -388,7 +389,7 @@ always @ (posedge clk or negedge rstn)
                        outaddr<= ridx[9:1]+9'd1;
 		    end
 		     
-                    if(ridx >= 128*8-1) begin
+                    if(ridx[9:0] == 10'h3ff) begin
                         sddat_stat <= WCRC;
                         ridx   <= 0; 
                     end else begin
@@ -400,17 +401,17 @@ always @ (posedge clk or negedge rstn)
 	        WCRC : if(ena_n) begin
                    outaddr <= 9'd0;
 
-		   if(ridx < 2*8)
+		   if(!ridx[4])
 		     for(i=0;i<4;i=i+1) begin
 		       sddatout[i] <= data_crc[i][15];
 		       data_crc[i] <= {data_crc[i][14:0],1'b0};
 		     end
-		   else if(ridx == 2*8)
+		   else if(ridx[4:0] == 5'd16)
 		     sddatout <= 4'hf;		   
 		   else // ridx == 2*8+1
                      sddatoe <= 0;	// stop driving data output
 		   
-                    if(ridx >= 2*8+1) begin
+                    if(ridx[4:0] == 5'd17) begin
                         sddat_stat <= WWAITACK;
                         ridx   <= 0; 
                     end else begin
@@ -423,7 +424,7 @@ always @ (posedge clk or negedge rstn)
 		   if(sddatin[0] == 0) begin
 		      sddat_stat <= WACK;
                       ridx   <= 0; 
-		   end else if(ridx > 4096) begin
+		   end else if(ridx[12]) begin
 		      sddat_stat <= WERR;   // no CRC status token
 		      ridx   <= 0; 
 		   end else begin
@@ -434,7 +435,7 @@ always @ (posedge clk or negedge rstn)
 	        // read ack on rising sd clock edge
 	        WACK : if(ena_p) begin
                     wack[ridx[1:0]] <= sddatin[0];
-                    if(ridx >= 4-1) begin
+                    if(ridx[1:0] == 2'd3) begin
                         sddat_stat <= WWAIT;
                         wfail  <= (wack[2:0] != 3'b010);   // 010 = data accepted
                         ridx   <= 0; 
@@ -449,7 +450,7 @@ always @ (posedge clk or negedge rstn)
 		   if(sddatin[0] == 1) begin
 		      sddat_stat <= wfail ? WERR : RTAIL;   // wfail: card rejected the block
                       ridx   <= 0; 
-		   end else if(ridx > WBUSY_TMO) begin
+		   end else if(ridx[WBUSY_TMO_BIT]) begin
 		      sddat_stat <= WERR;   // busy timeout
 		      ridx   <= 0; 
 		   end else begin
@@ -466,7 +467,7 @@ always @ (posedge clk or negedge rstn)
                         outen  <= 1'b1;
                         outaddr<= ridx[9:1];
                     end
-                    if(ridx >= 128*8-1) begin
+                    if(ridx[9:0] == 10'h3ff) begin
                         sddat_stat <= RCRC;
                         ridx   <= 0; 
                     end else begin
@@ -479,7 +480,7 @@ always @ (posedge clk or negedge rstn)
                    outaddr <= 9'd0;		   
 
 		   
-                   if(ridx >= 2*8-1) begin
+                   if(ridx[3:0] == 4'd15) begin
                         sddat_stat <= RTAIL;
                         ridx   <= 0; 
                     end else begin
@@ -493,7 +494,7 @@ always @ (posedge clk or negedge rstn)
 		      // TODO: On read this would be the moment to compare 
 		      // read CRC's data_crc vs. read_crc
 	           end		       
-                   if (ridx >= 8*8-1) begin
+                   if (ridx[5:0] == 6'd63) begin
                       sddat_stat <= DONE;
 		   end
                    ridx   <= ridx + 1;
