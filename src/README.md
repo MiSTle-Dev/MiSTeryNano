@@ -1,5 +1,7 @@
 # MiSTeryNano FPGA core source code
 
+[![MiSTeryNano build status](https://github.com/MiSTle-Dev/MiSTeryNano/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/MiSTle-Dev/MiSTeryNano/actions/workflows/build.yml?branch=main)
+
 This is the source code of the FPGA side of the MiSTeryNano
 project. To be fully functional this also needs a [MCU with matching
 firmware](https://github.com/harbaum/FPGA-Companion/).
