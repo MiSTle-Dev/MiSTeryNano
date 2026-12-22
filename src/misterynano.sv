@@ -7,88 +7,93 @@
  */
 
 module misterynano #( 
-  parameter     SDRAM_WIDTH = 32,
+  parameter     SDRAM_WIDTH = `SDRAM_DATA_WIDTH,
   parameter     SD_CLK_DIV = 3'd0,      // clock divider for SD card, 0 should be fine for 32 Mhz main clock
   parameter		EXTERNAL_PARPORT = 1'b0 // set to 1 to enable external parport
 ) (
 
-  input			flash_clk, // 100 MHz SPI flash clock
-  input			reset, // S2
-  input			user, // S1
+  input								 flash_clk,	  // 100 MHz SPI flash clock
+  input								 reset,		  // S2
+  input								 user,		  // S1
 
-  input			clk32,
-  input			por, // power on-reset (! all PLL's locked)
+  input								 clk32,
+  input								 por,		  // power on-reset (! all PLL's locked)
 
-  output [5:0]	leds_n,
-  output		ws2812,
-  output		jtagsel,
+  output [5:0]						 leds_n,
+`ifdef ENABLE_WS2812
+  output							 ws2812,
+`endif
+  output							 jtagsel,
 
   // spi flash interface
-  output		mspi_cs,
-  inout			mspi_di,
-  inout			mspi_hold,
-  inout			mspi_wp,
-  inout			mspi_do,
+  output							 mspi_cs,
+  inout								 mspi_di,
+  inout								 mspi_hold,
+  inout								 mspi_wp,
+  inout								 mspi_do,
 					
   // "Magic" port names that the gowin compiler connects to the on-chip SDRAM
-  output		sdram_clk,
-  output		sdram_cke,
-  output		sdram_cs_n, // chip select
-  output		sdram_cas_n, // columns address select
-  output		sdram_ras_n, // row address select
-  output		sdram_wen_n, // write enable
-  inout [SDRAM_WIDTH-1:0]	sdram_dq, // up to 32 bit bidirectional data bus
-  output [(SDRAM_WIDTH/8)-1:0]	sdram_dqm, // 32/4
-  output [12:0]	sdram_addr, // up to 13 bit multiplexed address bus
-  output [1:0]	sdram_ba, // two banks
+  output							 sdram_cke,
+  output							 sdram_cs_n,  // chip select
+  output							 sdram_cas_n, // columns address select
+  output							 sdram_ras_n, // row address select
+  output							 sdram_wen_n, // write enable
+  inout [`SDRAM_DATA_WIDTH-1:0]		 sdram_dq,	  // up to 32 bit bidirectional data bus
+  output [(`SDRAM_DATA_WIDTH/8)-1:0] sdram_dqm,	  // 32/4
+  output [`SDRAM_RAS_WIDTH-1:0]		 sdram_addr,  // up to 13 bit multiplexed address bus
+  output [1:0]						 sdram_ba,	  // two banks
 
   // MCU interface
-  input			mcu_sclk,
-  input			mcu_csn,
-  output		mcu_miso, // from FPGA to MCU
-  input			mcu_mosi, // from MCU to FPGA
-  output		mcu_intn,
+  input								 mcu_sclk,
+  input								 mcu_csn,
+  output							 mcu_miso,	  // from FPGA to MCU
+  input								 mcu_mosi,	  // from MCU to FPGA
+  output							 mcu_intn,
 
+`ifdef ENABLE_DB9A
   // generic IO, used for mouse/joystick/...
-  input [5:0]	io = 6'b111111,
-
-  // spare pins, used for 2nd DB9 joystick
-  input [5:0]	spare = 6'b111111,
-
+  input [5:0]						 joya = 6'b111111,
+`endif
+   
+`ifdef ENABLE_DB9B
+  // generic IO, used for 2nd DB9 joystick
+  input [5:0]						 joyb = 6'b111111,
+`endif
+   
   // the parallel port of the ST only carries few signals
-  output		parallel_strobe_oe,
-  input			parallel_strobe_in = 1'b1, 
-  output		parallel_strobe_out, 
-  output		parallel_data_oe,
-  input [7:0]	parallel_data_in = 8'hff,
-  output [7:0]	parallel_data_out,
-  input			parallel_busy = 1'b1, 
+  output							 parallel_strobe_oe,
+  input								 parallel_strobe_in = 1'b1, 
+  output							 parallel_strobe_out, 
+  output							 parallel_data_oe,
+  input [7:0]						 parallel_data_in = 8'hff,
+  output [7:0]						 parallel_data_out,
+  input								 parallel_busy = 1'b1, 
  					
   // MIDI
-  input			midi_in = 1'b1,
-  output		midi_out,
+  input								 midi_in = 1'b1,
+  output							 midi_out,
 		   
   // SD card slot
-  output		sd_clk,
-  inout			sd_cmd, // MOSI
-  inout [3:0]	sd_dat, // 0: MISO
+  output							 sd_clk,
+  inout								 sd_cmd,	  // MOSI
+  inout [3:0]						 sd_dat,	  // 0: MISO
   
   // scandoubled digital video to be
   // used with lcds
-  output		lcd_clk,
-  output		lcd_hs_n,
-  output		lcd_vs_n,
-  output		lcd_de,
-  output [5:0]	lcd_r,
-  output [5:0]	lcd_g,
-  output [5:0]	lcd_b,
+  output							 lcd_clk,
+  output							 lcd_hs_n,
+  output							 lcd_vs_n,
+  output							 lcd_de,
+  output [5:0]						 lcd_r,
+  output [5:0]						 lcd_g,
+  output [5:0]						 lcd_b,
 
-  output		vreset,
-  output [1:0]	vmode,
-  output [1:0]	screen,
+  output							 vreset,
+  output [1:0]						 vmode,
+  output [1:0]						 screen,
 
   // digital 16 bit audio output
-  output [15:0]	audio [2]
+  output [15:0]						 audio [2]
 );
 
 /* TODO: Map addional joysticks to printerport for e.g. Gauntlet II
@@ -112,6 +117,7 @@ assign leds_n = ~leds;
 
 wire sys_resetn;
 
+`ifdef ENABLE_WS2812
 // connect to ws2812 led
 wire [23:0] ws2812_color;
 ws2812 ws2812_inst (
@@ -119,7 +125,8 @@ ws2812 ws2812_inst (
     .color(ws2812_color),
     .data(ws2812)
 );
-
+`endif
+   
 // system values are set by the external MCU (by the user via the OSD)
 // and used to control the system in general
 wire [1:0] system_leds;
@@ -211,7 +218,6 @@ sdram sdram (
         .ready(ram_ready),          // ram is done initialzing
 
         // interface to sdram chip
-        .sd_clk(sdram_clk),      // clock
         .sd_cke(sdram_cke),      // clock enable
         .sd_data(sdram_dq),      // 16/32 bit bidirectional data bus
         .sd_addr(sdram_addr),    // 11 bit multiplexed address bus
@@ -295,18 +301,28 @@ mcu_spi mcu (
 wire [5:0] hid_mouse;   // USB/HID mouse with four directions and two buttons
 wire [7:0] hid_joy [4]; // up to four USB/HID joysticks with four directions and four buttons
    
+`ifdef ENABLE_DB9A
 // external DB9 port 0 mappings need to be "rewired" to accept amiga mice
-wire [5:0] db9_0_atari = { !io[5], !io[0], !io[2], !io[1], !io[4], !io[3] };
-wire [5:0] db9_0_amiga = { !io[5], !io[0], !io[3], !io[1], !io[4], !io[2] };
-// external DB9 port 1 only accepts Atari style joysticks
-wire [5:0] db9_1       = { !spare[5], !spare[0], !spare[2], !spare[1], !spare[4], !spare[3] };
+wire [5:0] db9_0_atari = { !joya[5], !joya[0], !joya[2], !joya[1], !joya[4], !joya[3] };
+wire [5:0] db9_0_amiga = { !joya[5], !joya[0], !joya[3], !joya[1], !joya[4], !joya[2] };
 
 // port 0 can be wired to the USB mouse, an Atari ST mouse or an Amiga mouse
 wire [5:0] port0_mouse =
 		   (system_port_mouse == 2'd0)?hid_mouse:
            (system_port_mouse == 2'd1)?db9_0_atari:
            db9_0_amiga;
-
+`else // !`ifdef ENABLE_DB9A
+wire [5:0] port0_mouse = hid_mouse;
+wire [5:0] db9_0_atari = 6'b000000;   
+`endif   
+   
+`ifdef ENABLE_DB9B
+// external DB9 port 1 only accepts Atari style joysticks
+wire [5:0] db9_1       = { !joyb[5], !joyb[0], !joyb[2], !joyb[1], !joyb[4], !joyb[3] };
+`else
+wire [5:0] db9_1       = 6'b000000;   
+`endif
+   
 // Port 0 can be used for a joystick in parallel to the mouse. Since the default joystick port
 // on the Atari ST is port 1, only a second joystick will ever be mapped to port 0
 wire [5:0] port0_joystick = 
@@ -472,10 +488,12 @@ sysctrl sysctrl (
         .int_in( { 4'b0000, sdc_int, 1'b0, hid_int, 1'b0 }),
         .int_ack( int_ack ),
 
-        .buttons( {user, reset} ),
-        .leds(system_leds),
 		.jtagsel(jtagsel),   
-        .color(ws2812_color)
+`ifdef ENABLE_WS2812
+        .color(ws2812_color),
+`endif
+        .buttons( {user, reset} ),
+        .leds(system_leds)
          );   
          
 `ifdef DISABLE_BLITTER
