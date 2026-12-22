@@ -424,8 +424,6 @@ if {$dev eq "nano20k"} {
     add_file_v tang/nano20k/video.v
     add_file_v tang/nano20k/video2hdmi.v
 
-    add_file_cst tang/nano20k/atarist.cst
-    add_file_sdc tang/nano20k/atarist.sdc
 
     set_option_int -use_mspi_as_gpio 1
     set_option_int -use_sspi_as_gpio 1
