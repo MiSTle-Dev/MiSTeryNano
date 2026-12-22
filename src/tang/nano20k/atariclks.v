@@ -51,7 +51,12 @@ pll_32m pll_32m (
 `endif
    
 assign clk_32m = clk_pixel;   
-assign clk_sdram = ~clk_pixel;   
+
+// The sdram clock has an inverter of its own. With "~clk_pixel" the synthesis also
+// uses that inverter to clock all falling edge registers of the core. They'd then run
+// from a clock that is routed through a lut, instead of using the inverted clock input
+// of the registers on the global clock.
+INV sdram_clk_inv ( .I(clk_pixel), .O(clk_sdram) ) /* synthesis syn_dont_touch=1 */;
    
 endmodule
 

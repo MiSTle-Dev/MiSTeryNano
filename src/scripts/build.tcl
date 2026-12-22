@@ -429,6 +429,10 @@ if {$dev eq "nano20k"} {
     set_option_int -use_sspi_as_gpio 1
     set_option_int -use_jtag_as_gpio 0
     set_option_int -loading_rate 25.000
+
+    # needed to meet timing, esp. on the half cycle paths into the gstmcu
+    set_option_int -place_option 2
+    set_option_int -route_option 1
 } elseif {$dev eq "gw5a_25"} {
     add_file_v mistle/gw5a_25/atariclks.v
     add_file_v top.sv
@@ -451,6 +455,9 @@ if {$dev eq "nano20k"} {
     set_option_int -use_sspi_as_gpio 1
     set_option_int -use_cpu_as_gpio 1
     set_option_int -loading_rate 70.000
+    # needed to meet timing
+    set_option_int -place_option 2
+    set_option_int -route_option 1
 }
 
 # files common to all variants

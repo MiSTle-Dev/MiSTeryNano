@@ -39,6 +39,17 @@ always @(posedge clk_pixel) begin
     end
 end
 
+// clk_audio rises right after a clk_pixel edge, when the audio may just be
+// changing. Take it over in the middle between the edges of clk_audio, so it's
+// been stable for a quarter audio period when the hdmi encoder samples it.
+reg [15:0] audio_hold[2];
+always @(posedge clk_pixel) begin
+    if(aclk_cnt == PIXEL_CLOCK / 48000 / 4) begin
+        audio_hold[0] <= audio[0];
+        audio_hold[1] <= audio[1];
+    end
+end
+
 wire [2:0] tmds;
 wire tmds_clock;
 
@@ -50,7 +61,7 @@ hdmi #(
   .clk_pixel_x5(clk_pixel_x5),
   .clk_pixel(clk_pixel),
   .clk_audio(clk_audio),
-  .audio_sample_word( { audio[0], audio[1] } ),
+  .audio_sample_word( { audio_hold[0], audio_hold[1] } ),
   .tmds(tmds),
   .tmds_clock(tmds_clock),
 

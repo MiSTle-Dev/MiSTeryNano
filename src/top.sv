@@ -174,7 +174,15 @@ assign bl616_mon_tx = uart_rx;
 wire clk32;
 wire flash_clk;
 wire pll_lock;   
-wire por = !pll_lock;
+
+// The pll lock is asynchronous to clk32: assert the power on reset at once,
+// but release it synchronously
+reg [1:0] por_sync = 2'b11;
+always @(posedge clk32, negedge pll_lock) begin
+   if(!pll_lock) por_sync <= 2'b11;
+   else          por_sync <= { por_sync[0], 1'b0 };
+end
+wire por = por_sync[1];
 
 // -------------------------- Companion MCU interface -----------------------
 
@@ -420,7 +428,12 @@ always @(posedge clk32) begin
 end
 
 // mix both stereo channels into one mono channel
-wire [15:0] audio_mixed = audio[0] + audio[1];		
+// clk_audio rises right after a clk32 edge, when the audio may just be changing.
+// Take it over in the middle between the edges of clk_audio.
+reg [15:0] audio_mixed;
+always @(posedge clk32)
+	if(aclk_cnt == `PIXEL_CLOCK / (24000*32) / 4)
+		audio_mixed <= audio[0] + audio[1];
 
 // count 32 bits
 reg [15:0] audio_signed;

@@ -335,16 +335,23 @@ end
 
 //////// DMA/VIDEO REGISTERS ///////////////
 
+// The registers below are written on the falling edge of clk32, half a clock after
+// the write strobe changes. The data has been stable for at least one full clock by
+// then, so take it over on the rising edge to keep the data mux out of the half
+// cycle paths.
+reg [9:8] id_r;
+always @(posedge clk32) id_r <= id[9:8];
+
 wire gamecart;
-register gamecart_r(clk32, 1'b0, ~(resb & porb), irwb & cartsel & iuds, id[8], gamecart);
+register gamecart_r(clk32, 1'b0, ~(resb & porb), irwb & cartsel & iuds, id_r[8], gamecart);
 wire noscroll;
 mlatch noscroll_l(clk32, ~(resb & porb), 1'b0, scrlsel, ~|id[3:0], noscroll);
 wire mde1;
-register mde1_r(clk32, 1'b0, ~(resb & porb), ~(irwb & mdesel & iuds) ^ st, id[9], mde1);
+register mde1_r(clk32, 1'b0, ~(resb & porb), ~(irwb & mdesel & iuds) ^ st, id_r[9], mde1);
 wire mde0;
-register mde0_r(clk32, 1'b0, ~(resb & porb), ~(irwb & mdesel & iuds) ^ st, id[8], mde0);
+register mde0_r(clk32, 1'b0, ~(resb & porb), ~(irwb & mdesel & iuds) ^ st, id_r[8], mde0);
 wire pal;
-register pal_r(clk32, 1'b0, ~(resb & porb), ~(irwb & syncsel & iuds), id[9], pal);
+register pal_r(clk32, 1'b0, ~(resb & porb), ~(irwb & syncsel & iuds), id_r[9], pal);
 wire ntsc = ~pal;
 
 reg drw;
@@ -517,8 +524,13 @@ always @(negedge MHZ8, negedge porb, negedge ixdma) begin
 end
 `endif
 
+// ready rises at least one clock after ifcsb went low (see cpu_rdy in dma.v), so
+// ifcsb can be registered as well to keep the address decoder out of the half cycle path
+reg ifcsb_r;
+always @(posedge clk32) ifcsb_r <= ifcsb;
+
 wire fcsackb;
-register fcsackb_r(clk32, ~(porb & ias), 1'b0, ready, ifcsb, fcsackb);
+register fcsackb_r(clk32, ~(porb & ias), 1'b0, ready, ifcsb_r, fcsackb);
 
 reg dtack_d;
 always @(posedge clk32, negedge porb) begin
