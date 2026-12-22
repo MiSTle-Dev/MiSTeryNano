@@ -1,0 +1,198 @@
+name: Build MiSTerNano
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &build_paths
+      - 'src/**'
+      - '!src/**/*.md'
+      - '.github/workflows/build.yml'
+      - '.github/actions/build-target/**'
+  pull_request:
+    branches: [main]
+    paths: *build_paths
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      artifact_id: ${{ steps.bitstreams.outputs.artifact-id }}
+      artifact_url: ${{ steps.bitstreams.outputs.artifact-url }}
+    env:
+      GOWIN_PACKAGE: ghcr.io/mistle-dev/gowin:1.9.12.04-linux
+      GOWIN_ARCHIVE: Gowin_V1.9.12.04_linux.tar.gz
+      GOWIN_SHA256: 62978d54f2845be94098d2d016930c18866c2755d82e5bbb04ec2d104582545f
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            grc libasound2t64 libnss3 libgl1 libglu1-mesa libfontconfig1 libfreetype6 \
+            libxrender1 libxcomposite1 libxdamage1 libxrandr2 libxtst6 \
+            libxi6 libxss1 libxkbcommon-x11-0
+
+      - name: Restore Gowin download
+        id: gowin-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/${{ env.GOWIN_ARCHIVE }}
+          key: gowin-linux-${{ env.GOWIN_SHA256 }}
+
+      - uses: oras-project/setup-oras@v2
+        if: steps.gowin-cache.outputs.cache-hit != 'true'
+
+      - name: Pull Gowin from GHCR
+        if: steps.gowin-cache.outputs.cache-hit != 'true'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s\n' "$GHCR_TOKEN" | oras pull "$GOWIN_PACKAGE" \
+            --username "$GITHUB_ACTOR" --password-stdin --output "$RUNNER_TEMP"
+
+      - name: Install Gowin EDA
+        id: setup
+        env:
+          GOWIN_LICENSE_SERVER: ${{ secrets.GOWIN_LICENSE_SERVER || 'gowinlic.sipeed.com:10559' }}
+        run: |
+          archive="$RUNNER_TEMP/$GOWIN_ARCHIVE"
+          mkdir -p "$RUNNER_TEMP/gowin"
+          printf '%s  %s\n' "$GOWIN_SHA256" "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP/gowin"
+          gowin_bin=$(dirname "$(find "$RUNNER_TEMP/gowin" -path '*/IDE/bin/gw_sh' -type f -print -quit)")
+          test -x "$gowin_bin/gw_sh"
+          printf '[license]\nlic="%s"\n' "$GOWIN_LICENSE_SERVER" > "$gowin_bin/gwlicense.ini"
+          echo "$gowin_bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$gowin_bin/../lib" >> "$GITHUB_ENV"
+          echo 'QT_QPA_PLATFORM=offscreen' >> "$GITHUB_ENV"
+
+      - name: Cache Gowin download
+        if: steps.gowin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/${{ env.GOWIN_ARCHIVE }}
+          key: ${{ steps.gowin-cache.outputs.cache-primary-key }}
+
+      - name: Build nano20k
+        if: &build_target_if ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          BOARD: tang_nano20k
+          BUILD_ARGS: nano20k
+        uses: ./.github/actions/build-target
+
+      - name: Build nano20k lcd
+        if: *build_target_if
+        env:
+          BOARD: tang_nano20k_lcd
+          BUILD_ARGS: nano20k lcd
+        uses: ./.github/actions/build-target
+
+      - name: Build gw5a_25
+        if: *build_target_if
+        env:
+          BOARD: mistle_gw5a_25
+          BUILD_ARGS: gw5a_25
+        uses: ./.github/actions/build-target
+
+      - name: Upload bitstream archive
+        id: bitstreams
+        if: ${{ !cancelled() && hashFiles('artifacts/*.bin') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: atarist-bitstreams
+          path: artifacts/
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Link bitstream archive in build summary
+        if: ${{ !cancelled() && steps.bitstreams.outputs.artifact-url != '' }}
+        env:
+          ARTIFACT_URL: ${{ steps.bitstreams.outputs.artifact-url }}
+        run: |
+          printf '### Bitstream downloads\n\n[Download atarist-bitstreams.zip](%s)\n' \
+            "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  comment-artifacts:
+    needs: build
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.build.outputs.artifact_url != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: bitstream-comment-${{ github.event.pull_request.number }}
+    steps:
+      - name: Create or update bitstream comment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ARTIFACT_URL: ${{ needs.build.outputs.artifact_url }}
+        run: |
+          marker='<!-- atarist:bitstream-artifacts -->'
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          printf '%s\n\n### Bitstream downloads\n\n- [atarist-bitstreams.zip](%s)\n- [Build run](%s)\n' \
+            "$marker" "$ARTIFACT_URL" "$run_url" > artifact-links.md
+
+          comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+          comment_id=$(gh api --paginate "$comments?per_page=100" |
+            jq -sr --arg marker "$marker" '
+              first(.[][] | select(
+                .user.login == "github-actions[bot]" and
+                (.body | startswith($marker))
+              ) | .id)
+            ')
+
+          current_head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')
+          if [[ "$current_head" != "$PR_HEAD_SHA" ]]; then
+            exit 0
+          fi
+
+          if [[ -n "$comment_id" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" \
+              -F body=@artifact-links.md >/dev/null
+          else
+            gh api --method POST "$comments" -F body=@artifact-links.md >/dev/null
+          fi
+
+  attach-to-release:
+    needs: build
+    if: ${{ !cancelled() && github.event_name == 'release' && needs.build.outputs.artifact_id != '' }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: artifacts
+
+      - name: Attach bitstreams to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" artifacts/*.fs artifacts/*.bin --clobber
