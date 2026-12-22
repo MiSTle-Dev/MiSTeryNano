@@ -1,5 +1,7 @@
 # MiSTeryNano
 
+[![MiSTeryNano build status](https://github.com/MiSTle-Dev/MiSTeryNano/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/MiSTle-Dev/MiSTeryNano/actions/workflows/build.yml?branch=main)
+
 The MiSTeryNano is a port of the
 [MiSTery Atari STE FPGA core](https://github.com/gyurco/MiSTery) to the
 [Tang series of FPGA boards](https://wiki.sipeed.com/hardware/en/tang/index.html)
